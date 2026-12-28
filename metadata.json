@@ -1,0 +1,6 @@
+{
+  "name": "Blueberry Exam Arena",
+  "description": "Đấu trường thi thử trực tuyến và minigame Leo Núi Việt Quất thuộc hệ sinh thái Blueberry Study. Tạo đề thi bằng AI, hỗ trợ KaTeX, phòng chờ thời gian thực không cần đăng nhập và chấm tự luận tự động.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
