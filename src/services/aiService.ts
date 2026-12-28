@@ -123,20 +123,157 @@ function formatFetchError(err: unknown): string {
   return msg;
 }
 
+const LATEX_N_CMD = /^n(?:eq|e|u|abla|eg|ot|otin|exists|mid|subseteq|cong|leq|geq|parallel|atural|orm|ewline|ormalsize|oindent|cap|cup|sim)(?![a-zA-ZÀ-ỹ])/;
+const LATEX_T_CMD = /^t(?:ext|extbf|extit|extrm|exttt|extsc|extsf|imes|an|anh|heta|au|o|op|riangle|riangleleft|riangleright|ilde|herefore|frac|binom|ag)(?![a-zA-ZÀ-ỹ])/i;
+const LATEX_R_CMD = /^r(?:ight|ightarrow|ightleftarrows|ightharpoonup|ightharpoondown|ho|angle|ceil|floor|m|ef|oot|ule|enewcommand)(?![a-zA-ZÀ-ỹ])/i;
+const LATEX_B_CMD = /^b(?:eta|ar|egin|inom|ig|igl|igr|igm|igg|iggl|iggr|f|m|oxed|ullet|ot|owtie|ackslash|oldsymbol|matrix|mod)(?![a-zA-ZÀ-ỹ])/i;
+const LATEX_F_CMD = /^f(?:rac|orall|rown|lat|box|loor|actorial)(?![a-zA-ZÀ-ỹ])/i;
+
+/**
+ * Repairs unescaped LaTeX backslashes, stray control chars, and trailing commas
+ * inside AI-generated JSON strings so formulas like \frac, \sqrt, \text, \alpha
+ * never trigger "Bad escaped character in JSON" or get corrupted into control chars.
+ */
+function repairJsonString(raw: string): string {
+  let out = '';
+  let inString = false;
+  let i = 0;
+
+  while (i < raw.length) {
+    const ch = raw[i];
+
+    if (!inString) {
+      if (ch === '"') {
+        inString = true;
+        out += ch;
+        i += 1;
+        continue;
+      }
+      // Drop trailing commas before } or ]
+      if (ch === ',') {
+        let j = i + 1;
+        while (j < raw.length && /\s/.test(raw[j])) j += 1;
+        if (raw[j] === '}' || raw[j] === ']') {
+          i += 1;
+          continue;
+        }
+      }
+      out += ch;
+      i += 1;
+      continue;
+    }
+
+    // Inside a JSON double-quoted string
+    if (ch === '"') {
+      inString = false;
+      out += ch;
+      i += 1;
+      continue;
+    }
+
+    if (ch === '\\') {
+      if (i + 1 >= raw.length) {
+        out += '\\\\';
+        i += 1;
+        continue;
+      }
+      const next = raw[i + 1];
+      if (next === '\\' || next === '"' || next === '/') {
+        out += '\\' + next;
+        i += 2;
+        continue;
+      }
+      if (next === 'u') {
+        const hex = raw.slice(i + 2, i + 6);
+        if (/^[0-9a-fA-F]{4}$/.test(hex)) {
+          out += '\\u' + hex;
+          i += 6;
+        } else {
+          out += '\\\\u';
+          i += 2;
+        }
+        continue;
+      }
+      const rest = raw.slice(i + 1);
+      if (
+        (next === 'n' && LATEX_N_CMD.test(rest)) ||
+        (next === 't' && LATEX_T_CMD.test(rest)) ||
+        (next === 'r' && LATEX_R_CMD.test(rest)) ||
+        (next === 'b' && LATEX_B_CMD.test(rest)) ||
+        (next === 'f' && LATEX_F_CMD.test(rest))
+      ) {
+        out += '\\\\' + next;
+        i += 2;
+        continue;
+      }
+      if (next === 'n' || next === 't' || next === 'r' || next === 'b' || next === 'f') {
+        out += '\\' + next;
+        i += 2;
+        continue;
+      }
+      // Any other escape sequence (\s, \a, \p, \l, \d, \c, \(, \), \[, \], \{, \}, etc.)
+      // is invalid JSON — double-escape it so JSON.parse keeps the literal LaTeX backslash!
+      out += '\\\\' + next;
+      i += 2;
+      continue;
+    }
+
+    const code = ch.charCodeAt(0);
+    if (code < 0x20) {
+      if (ch === '\n') out += '\\n';
+      else if (ch === '\r') out += '\\r';
+      else if (ch === '\t') out += '\\t';
+      else out += `\\u${code.toString(16).padStart(4, '0')}`;
+      i += 1;
+      continue;
+    }
+
+    out += ch;
+    i += 1;
+  }
+
+  return out;
+}
+
 function extractJsonObject(raw: string): Record<string, unknown> {
   const cleaned = raw.trim();
-  // Strip markdown code fences if present
   const fenced = cleaned.match(/```(?:json)?\s*([\s\S]*?)```/i);
-  const candidate = fenced ? fenced[1].trim() : cleaned;
-  try {
-    return JSON.parse(candidate) as Record<string, unknown>;
-  } catch {
+  let candidate = (fenced ? fenced[1] : cleaned).trim();
+
+  if (!candidate.startsWith('{')) {
     const start = candidate.indexOf('{');
     const end = candidate.lastIndexOf('}');
     if (start >= 0 && end > start) {
-      return JSON.parse(candidate.slice(start, end + 1)) as Record<string, unknown>;
+      candidate = candidate.slice(start, end + 1);
     }
-    throw new Error('AI không trả về dữ liệu JSON hợp lệ. Hãy thử lại hoặc đổi model.');
+  }
+
+  const repaired = repairJsonString(candidate);
+  try {
+    return JSON.parse(repaired) as Record<string, unknown>;
+  } catch (err) {
+    // Secondary fallback: try trimming to last closing brace in case of stray trailing text
+    const start = repaired.indexOf('{');
+    const end = repaired.lastIndexOf('}');
+    if (start >= 0 && end > start) {
+      try {
+        return JSON.parse(repaired.slice(start, end + 1)) as Record<string, unknown>;
+      } catch {
+        // fall through to clear error message
+      }
+    }
+    // Check if the model response looks truncated (unclosed braces)
+    const openBraces = (repaired.match(/{/g) || []).length;
+    const closeBraces = (repaired.match(/}/g) || []).length;
+    if (openBraces > closeBraces) {
+      throw new Error(
+        'Nội dung đề trong file quá dài nên phản hồi AI bị cắt giữa chừng. Hãy thử tách file PDF thành từng phần nhỏ hơn (5–10 trang) rồi tải lên lại.'
+      );
+    }
+    const detail = err instanceof Error ? err.message : '';
+    throw new Error(
+      `AI trả về JSON chưa hợp lệ${detail ? ` (${detail})` : ''}. Hãy thử bấm lại hoặc đổi sang model khác (VD: gemini-2.5-flash).`
+    );
   }
 }
 
@@ -371,7 +508,8 @@ export interface GenerateExamParams {
   extraNotes?: string;
 }
 
-const EXAM_JSON_SHAPE_GUIDE = `Trả về DUY NHẤT một JSON object hợp lệ với cấu trúc:
+const EXAM_JSON_SHAPE_GUIDE = `QUAN TRỌNG VỀ ESCAPE JSON: Mọi dấu gạch chéo ngược của LaTeX BẮT BUỘC phải viết đôi (\\\\), ví dụ: "$\\\\frac{1}{2}$", "$\\\\sqrt{x}$", "$\\\\text{cm}$", "$\\\\alpha$". Không để chuỗi \\ đơn lẻ gây lỗi JSON.
+Trả về DUY NHẤT một JSON object hợp lệ với cấu trúc:
 {
   "title": "Tên đề thi",
   "subject": "Môn học",
