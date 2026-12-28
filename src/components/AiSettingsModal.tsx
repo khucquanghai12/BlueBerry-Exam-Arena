@@ -104,7 +104,7 @@ export const AiSettingsModal: React.FC<AiSettingsModalProps> = ({ onClose, onSav
                 <span>Cài đặt AI (BYOK)</span>
               </h2>
               <p className="text-xs font-semibold text-[#526580] dark:text-[#A9BAD3]">
-                Tự chọn AI &amp; dùng Key riêng cho Tạo đề nhanh và Chấm tự luận
+                Dùng Key riêng cho toàn bộ AI: tạo đề, đọc file đề, LaTeX, chấm tự luận &amp; giải thích
               </p>
             </div>
           </div>

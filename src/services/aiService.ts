@@ -113,9 +113,10 @@ function validateBaseUrl(raw: string): string {
 
 function formatFetchError(err: unknown): string {
   if (err instanceof DOMException && err.name === 'AbortError') {
-    return 'Kết nối quá thời gian (timeout 20s). Hãy thử lại hoặc đổi model.';
+    return 'Kết nối quá thời gian chờ. Hãy thử lại hoặc đổi model nhanh hơn.';
   }
   const msg = err instanceof Error ? err.message : String(err);
+  if (msg === 'MISSING_AI_KEY') return msg;
   if (/failed to fetch|networkerror|cors/i.test(msg)) {
     return 'Lỗi mạng hoặc CORS từ trình duyệt. Nhà cung cấp này có thể chặn gọi trực tiếp từ web (thử dùng Gemini, OpenRouter hoặc Groq).';
   }
@@ -145,6 +146,8 @@ interface CallPromptOptions {
   jsonMode?: boolean;
   imageBase64?: string;
   imageMimeType?: string;
+  documentBase64?: string;
+  documentMimeType?: string;
   timeoutMs?: number;
   configOverride?: ByokAiConfig;
 }
@@ -166,6 +169,17 @@ async function callProviderText(options: CallPromptOptions): Promise<string> {
       )}:generateContent`;
 
       const parts: Array<Record<string, unknown>> = [{ text: options.userText }];
+      if (options.documentBase64) {
+        const cleanDoc = options.documentBase64.includes(',')
+          ? options.documentBase64.split(',')[1]
+          : options.documentBase64;
+        parts.unshift({
+          inline_data: {
+            mime_type: options.documentMimeType || 'application/pdf',
+            data: cleanDoc,
+          },
+        });
+      }
       if (options.imageBase64) {
         const cleanBase64 = options.imageBase64.includes(',')
           ? options.imageBase64.split(',')[1]
@@ -438,6 +452,135 @@ export async function parseExamTextWithAi(rawText: string): Promise<{
     subject: String(parsed.subject || 'Tổng hợp'),
     questions,
   };
+}
+
+function readFileAsDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result ?? ''));
+    reader.onerror = () => reject(new Error('Không đọc được file đề thi.'));
+    reader.readAsDataURL(file);
+  });
+}
+
+/**
+ * Convert an uploaded exam file (PDF, DOCX, Image, TXT, MD, CSV) into questions
+ * strictly using the user's own BYOK API key stored in localStorage.
+ */
+export async function parseExamFileWithUserAi(file: File): Promise<{
+  title: string;
+  subject: string;
+  questions: Question[];
+}> {
+  const cfg = loadAiConfig();
+  if (!cfg.apiKey.trim()) {
+    throw new Error('MISSING_AI_KEY');
+  }
+
+  const isText = file.type.startsWith('text/') || /\.(txt|md|csv)$/i.test(file.name);
+  const isDocx =
+    /\.docx$/i.test(file.name) ||
+    file.type === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+  const isPdf = file.type === 'application/pdf' || /\.pdf$/i.test(file.name);
+  const isImage =
+    /^image\/(png|jpeg|jpg|webp)$/i.test(file.type) || /\.(png|jpe?g|webp)$/i.test(file.name);
+
+  if (isText) {
+    const textContent = await file.text();
+    if (!textContent.trim()) {
+      throw new Error('File văn bản trống, không có nội dung để bóc tách.');
+    }
+    return parseExamTextWithAi(textContent);
+  }
+
+  if (isDocx) {
+    const base64Data = await readFileAsDataUrl(file);
+    const res = await fetch('/api/utils/extract-docx', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ fileName: file.name, base64Data }),
+    });
+    const data = (await res.json().catch(() => ({}))) as { text?: string; error?: string };
+    if (!res.ok || !data.text?.trim()) {
+      throw new Error(
+        data.error ||
+          'File .docx không chứa văn bản đọc được (nếu là ảnh quét, hãy xuất ra PDF/PNG).'
+      );
+    }
+    return parseExamTextWithAi(data.text);
+  }
+
+  if (isPdf) {
+    if (cfg.provider !== 'gemini') {
+      throw new Error(
+        `Nhà cung cấp ${getProviderLabel(cfg.provider)} chưa hỗ trợ đọc file PDF trực tiếp từ trình duyệt. Hãy đổi sang Google Gemini (miễn phí) trong Cài đặt AI, hoặc chuyển đề sang file .DOCX / .TXT / ảnh chụp.`
+      );
+    }
+    const base64Data = await readFileAsDataUrl(file);
+    const raw = await callProviderText({
+      systemInstruction:
+        'Bạn là trợ lý chuyển đổi đề thi sang JSON cho Blueberry Exam Arena. ' +
+        'Bọc mọi công thức toán/lý/hóa bằng LaTeX $...$ hoặc $$...$$. ' +
+        'Nếu đề chưa có đáp án đúng, hãy tự giải để xác định đáp án chuẩn. ' +
+        EXAM_JSON_SHAPE_GUIDE,
+      userText: `Trích xuất toàn bộ câu hỏi, đáp án và công thức toán trong file PDF "${file.name}" thành JSON chuẩn. Bỏ qua phần lời chào, header/footer thừa.`,
+      documentBase64: base64Data,
+      documentMimeType: 'application/pdf',
+      jsonMode: true,
+      timeoutMs: 90000,
+    });
+    const parsed = extractJsonObject(raw);
+    const questions = normalizeQuestions(parsed.questions);
+    if (questions.length === 0) {
+      throw new Error('Không tìm thấy câu hỏi nào trong file PDF.');
+    }
+    return {
+      title: String(parsed.title || file.name.replace(/\.[^.]+$/, '')),
+      subject: String(parsed.subject || 'Tổng hợp'),
+      questions,
+    };
+  }
+
+  if (isImage) {
+    const base64Data = await readFileAsDataUrl(file);
+    const mimeType =
+      file.type && /^image\/(png|jpeg|jpg|webp)$/i.test(file.type)
+        ? file.type === 'image/jpg'
+          ? 'image/jpeg'
+          : file.type
+        : /\.png$/i.test(file.name)
+          ? 'image/png'
+          : /\.webp$/i.test(file.name)
+            ? 'image/webp'
+            : 'image/jpeg';
+
+    const raw = await callProviderText({
+      systemInstruction:
+        'Bạn là trợ lý chuyển đổi đề thi sang JSON cho Blueberry Exam Arena. ' +
+        'Bọc mọi công thức toán/lý/hóa bằng LaTeX $...$ hoặc $$...$$. ' +
+        'Nếu đề chưa có đáp án đúng, hãy tự giải để xác định đáp án chuẩn. ' +
+        EXAM_JSON_SHAPE_GUIDE,
+      userText: `Đọc kỹ toàn bộ đề thi trong ảnh "${file.name}" và chuyển thành JSON chuẩn kèm công thức LaTeX $...$.`,
+      imageBase64: base64Data,
+      imageMimeType: mimeType,
+      jsonMode: true,
+      timeoutMs: 75000,
+    });
+    const parsed = extractJsonObject(raw);
+    const questions = normalizeQuestions(parsed.questions);
+    if (questions.length === 0) {
+      throw new Error('Không tìm thấy câu hỏi nào trong ảnh đề thi.');
+    }
+    return {
+      title: String(parsed.title || file.name.replace(/\.[^.]+$/, '')),
+      subject: String(parsed.subject || 'Tổng hợp'),
+      questions,
+    };
+  }
+
+  throw new Error(
+    'Định dạng file chưa hỗ trợ. Hãy dùng PDF, DOCX, ảnh PNG/JPG/WEBP, TXT, MD, CSV hoặc JSON.'
+  );
 }
 
 export async function gradeEssayWithAi(params: {

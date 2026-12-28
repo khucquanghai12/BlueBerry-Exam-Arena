@@ -15,8 +15,12 @@ import {
 import type { Exam, Question, QuestionType } from '../types';
 import { MathText } from './MathText';
 import { AiGenerateExamModal } from './AiGenerateExamModal';
-import { parseExamFileWithAi } from '../services/aiClient';
-import { formatLatexWithAi, hasAiKey, parseExamTextWithAi } from '../services/aiService';
+import {
+  formatLatexWithAi,
+  hasAiKey,
+  parseExamFileWithUserAi,
+  parseExamTextWithAi,
+} from '../services/aiService';
 
 const QUESTION_TYPE_LABELS: Record<QuestionType, string> = {
   mcq_single: 'Chọn 1 đáp án (A/B/C/D)',
@@ -80,7 +84,6 @@ function makeEmptyQuestion(type: QuestionType): Question {
 interface CreatorStudioProps {
   initialExam?: Exam;
   openAiInitially?: boolean;
-  aiAvailable: boolean;
   onSave: (exam: Exam) => void;
   onBack: () => void;
   onExportExam: (exam: Exam) => void;
@@ -90,7 +93,6 @@ interface CreatorStudioProps {
 export const CreatorStudio: React.FC<CreatorStudioProps> = ({
   initialExam,
   openAiInitially = false,
-  aiAvailable,
   onSave,
   onBack,
   onExportExam,
@@ -126,10 +128,16 @@ export const CreatorStudio: React.FC<CreatorStudioProps> = ({
   }, [fileBusy]);
 
   const handleFileSelect = async (file: File) => {
+    const isJson = /\.json$/i.test(file.name);
+    if (!isJson && !hasAiKey()) {
+      onRequireKey?.('Đọc file đề thi (PDF / DOCX / Ảnh / TXT)');
+      return;
+    }
+
     setFileBusy(true);
     setNotice(null);
     try {
-      if (/\.json$/i.test(file.name)) {
+      if (isJson) {
         const parsed = JSON.parse(await file.text()) as Partial<Exam>;
         if (!Array.isArray(parsed.questions)) throw new Error('File JSON không hợp lệ.');
         if (parsed.title) setTitle(parsed.title);
@@ -138,14 +146,18 @@ export const CreatorStudio: React.FC<CreatorStudioProps> = ({
         setQuestions(parsed.questions);
         setNotice(`Đã nhập ${parsed.questions.length} câu hỏi từ file JSON.`);
       } else {
-        const result = await parseExamFileWithAi(file);
+        const result = await parseExamFileWithUserAi(file);
         if (!title.trim()) setTitle(result.title);
         if (!subject.trim()) setSubject(result.subject);
         setQuestions((prev) => [...prev, ...result.questions]);
         setNotice(`Đã chuyển đổi file "${file.name}" thành ${result.questions.length} câu hỏi!`);
       }
     } catch (err) {
-      setNotice(err instanceof Error ? err.message : 'Không thể chuyển đổi file đề.');
+      if (err instanceof Error && err.message === 'MISSING_AI_KEY') {
+        onRequireKey?.('Đọc file đề thi (PDF / DOCX / Ảnh / TXT)');
+      } else {
+        setNotice(err instanceof Error ? err.message : 'Không thể chuyển đổi file đề.');
+      }
     } finally {
       setFileBusy(false);
     }
@@ -358,8 +370,7 @@ export const CreatorStudio: React.FC<CreatorStudioProps> = ({
                 <span>Dán văn bản đề thi để AI bóc tách tự động</span>
               </h2>
               <p className="text-sm text-[#526580] dark:text-[#A9BAD3] mt-1">
-                AI tự động nhận diện cả 5 dạng câu hỏi, đáp án đúng, thang điểm tự luận và chuyển công thức toán sang chuẩn LaTeX ($...$).
-                {!aiAvailable && ' (Lưu ý: AI trên máy chủ hiện chưa sẵn sàng.)'}
+                AI tự động nhận diện cả 5 dạng câu hỏi, đáp án đúng, thang điểm tự luận và chuyển công thức toán sang chuẩn LaTeX ($...$) bằng chính API Key riêng của bạn.
               </p>
             </div>
             <button

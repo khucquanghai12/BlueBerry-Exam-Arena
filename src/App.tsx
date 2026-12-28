@@ -40,7 +40,7 @@ import { AuthModal } from './components/AuthModal';
 import { AiGenerateExamModal } from './components/AiGenerateExamModal';
 import { AiSettingsModal } from './components/AiSettingsModal';
 import { AiKeyPromptModal } from './components/AiKeyPromptModal';
-import { hasAiKey } from './services/aiService';
+import { hasAiKey, parseExamFileWithUserAi } from './services/aiService';
 import {
   exportExamAsJson,
   loadAudioPrefs,
@@ -54,7 +54,6 @@ import {
   savePlayerProfile,
   saveTheme,
 } from './services/storage';
-import { checkAiStatus, parseExamFileWithAi } from './services/aiClient';
 import {
   clearOnlineHistory,
   deleteOnlineExam,
@@ -78,7 +77,6 @@ export default function App() {
   const [history, setHistory] = useState<HistoryEntry[]>(() => loadHistory());
   const [theme, setTheme] = useState<'light' | 'dark'>(() => loadTheme());
   const [audioPrefs, setAudioPrefs] = useState(() => loadAudioPrefs());
-  const [aiAvailable, setAiAvailable] = useState(true);
   const [showSettingsDrawer, setShowSettingsDrawer] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [uploadingFile, setUploadingFile] = useState(false);
@@ -137,10 +135,6 @@ export default function App() {
     const id = window.setInterval(() => setUploadElapsedSec((s) => s + 1), 1000);
     return () => window.clearInterval(id);
   }, [uploadingFile]);
-
-  useEffect(() => {
-    checkAiStatus().then(setAiAvailable);
-  }, []);
 
   useEffect(() => {
     const onFs = () => setIsFullscreen(Boolean(document.fullscreenElement));
@@ -383,11 +377,17 @@ export default function App() {
   };
 
   const handleUploadExamFile = async (file: File) => {
+    const isJson = /\.json$/i.test(file.name);
+    if (!isJson && !hasAiKey()) {
+      setKeyPromptFeature('Đọc file đề thi (PDF / DOCX / Ảnh / TXT)');
+      return;
+    }
+
     setUploadingFile(true);
     setErrorBanner(null);
     try {
       let converted: Exam;
-      if (/\.json$/i.test(file.name)) {
+      if (isJson) {
         const parsed = JSON.parse(await file.text()) as Partial<Exam>;
         if (!Array.isArray(parsed.questions)) throw new Error('File JSON không đúng định dạng đề thi.');
         converted = {
@@ -401,7 +401,7 @@ export default function App() {
           updatedAt: Date.now(),
         };
       } else {
-        const res = await parseExamFileWithAi(file);
+        const res = await parseExamFileWithUserAi(file);
         if (!res.questions || res.questions.length === 0) {
           throw new Error('Không tìm thấy câu hỏi nào trong file.');
         }
@@ -409,7 +409,7 @@ export default function App() {
           id: `exam_${Date.now().toString(36)}`,
           title: res.title || file.name.replace(/\.[^.]+$/, ''),
           subject: res.subject || 'Tổng hợp',
-          description: `Chuyển đổi từ file ${file.name}`,
+          description: `Chuyển đổi từ file ${file.name} bằng AI Key riêng`,
           durationMinutes: 15,
           questions: res.questions,
           createdAt: Date.now(),
@@ -418,7 +418,11 @@ export default function App() {
       }
       await handleSaveExam(converted);
     } catch (err) {
-      setErrorBanner(err instanceof Error ? err.message : 'Không thể chuyển đổi file đề.');
+      if (err instanceof Error && err.message === 'MISSING_AI_KEY') {
+        setKeyPromptFeature('Đọc file đề thi (PDF / DOCX / Ảnh / TXT)');
+      } else {
+        setErrorBanner(err instanceof Error ? err.message : 'Không thể chuyển đổi file đề.');
+      }
     } finally {
       setUploadingFile(false);
     }
@@ -596,7 +600,6 @@ export default function App() {
           <CreatorStudio
             initialExam={editingExam}
             openAiInitially={studioOpenAi}
-            aiAvailable={aiAvailable}
             onSave={handleSaveExam}
             onBack={() => setView('home')}
             onExportExam={exportExamAsJson}
