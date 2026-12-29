@@ -1,0 +1,206 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private user profile for a Google-authenticated Blueberry Exam Arena player, optionally linked to a custom username.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the owner.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "description": "Verified Google account email (strictly owner-only PII).",
+          "maxLength": 254
+        },
+        "nickname": {
+          "type": "string",
+          "description": "Display nickname shown in game rooms.",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "avatarId": {
+          "type": "string",
+          "enum": ["scholar", "crown", "leaf", "glasses", "cap", "star", "sleepy", "chef"],
+          "description": "Selected Blueberry pixel avatar ID."
+        },
+        "color": {
+          "type": "string",
+          "description": "Accent hex color for the avatar.",
+          "maxLength": 20
+        },
+        "linkedUsername": {
+          "type": "string",
+          "description": "Optional custom username linked to this Google account.",
+          "maxLength": 40
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp (immutable)."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last update timestamp."
+        }
+      },
+      "required": ["uid", "email", "nickname", "avatarId", "color", "createdAt", "updatedAt"]
+    },
+    "ExamDoc": {
+      "title": "ExamDoc",
+      "description": "A saved exam stored privately under the owner's Google account.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the exam owner.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "description": "Exam title.",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "subject": {
+          "type": "string",
+          "description": "Subject name.",
+          "maxLength": 100
+        },
+        "description": {
+          "type": "string",
+          "description": "Optional exam description.",
+          "maxLength": 1000
+        },
+        "durationMinutes": {
+          "type": "number",
+          "description": "Exam duration in minutes (1 to 300)."
+        },
+        "questions": {
+          "type": "array",
+          "description": "Bounded list of exam questions (max 150 questions per exam)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp (immutable)."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last update timestamp."
+        }
+      },
+      "required": ["ownerId", "title", "subject", "description", "durationMinutes", "questions", "createdAt", "updatedAt"]
+    },
+    "HistoryDoc": {
+      "title": "HistoryDoc",
+      "description": "Completed match or exam history record stored privately under the owner's Google account.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the record owner.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "roomCode": {
+          "type": "string",
+          "description": "Room code for the match.",
+          "maxLength": 20
+        },
+        "examTitle": {
+          "type": "string",
+          "description": "Title of the exam played.",
+          "maxLength": 200
+        },
+        "examSubject": {
+          "type": "string",
+          "description": "Subject of the exam played.",
+          "maxLength": 100
+        },
+        "mode": {
+          "type": "string",
+          "enum": ["exam", "peak", "race", "survival"],
+          "description": "Game mode played."
+        },
+        "playedAt": {
+          "type": "number",
+          "description": "Epoch ms when the match finished."
+        },
+        "score": {
+          "type": "number",
+          "description": "Score achieved."
+        },
+        "maxScore": {
+          "type": "number",
+          "description": "Maximum possible score."
+        },
+        "correctCount": {
+          "type": "number",
+          "description": "Number of correct answers."
+        },
+        "totalQuestions": {
+          "type": "number",
+          "description": "Total number of questions."
+        },
+        "rank": {
+          "type": "number",
+          "description": "Final rank in room."
+        },
+        "totalPlayers": {
+          "type": "number",
+          "description": "Total players in room."
+        },
+        "wrongQuestions": {
+          "type": "array",
+          "description": "Wrong objective questions for retry practice (max 150 items)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp (immutable)."
+        }
+      },
+      "required": [
+        "ownerId",
+        "roomCode",
+        "examTitle",
+        "examSubject",
+        "mode",
+        "playedAt",
+        "score",
+        "maxScore",
+        "correctCount",
+        "totalQuestions",
+        "rank",
+        "totalPlayers",
+        "wrongQuestions",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private profile document per Google-authenticated user (strictly owner-only read/write, PII isolated)."
+    },
+    "/users/{userId}/exams/{examId}": {
+      "schema": { "$ref": "#/entities/ExamDoc" },
+      "description": "Private saved exams belonging to userId."
+    },
+    "/users/{userId}/history/{historyId}": {
+      "schema": { "$ref": "#/entities/HistoryDoc" },
+      "description": "Private match/exam history belonging to userId."
+    }
+  }
+}

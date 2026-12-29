@@ -54,6 +54,22 @@ import {
   savePlayerProfile,
   saveTheme,
 } from './services/storage';
+import { onAuthStateChanged } from 'firebase/auth';
+import { auth } from './firebase';
+import {
+  clearCloudHistory,
+  deleteCloudExam,
+  ensureUserProfile,
+  fetchCloudExams,
+  fetchCloudHistory,
+  saveCloudExam,
+  saveCloudHistory,
+  signInWithGooglePopup,
+  signOutGoogle,
+  syncExamsAndHistoryToGoogle,
+  updateCloudProfile,
+  type GoogleAccountInfo,
+} from './services/firebaseStore';
 import {
   clearOnlineHistory,
   deleteOnlineExam,
@@ -70,6 +86,9 @@ import { audioEngine } from './services/audio';
 export default function App() {
   const [view, setView] = useState<ActiveView>('home');
   const [authUser, setAuthUser] = useState<AuthUser | null>(null);
+  const [googleUser, setGoogleUser] = useState<GoogleAccountInfo | null>(null);
+  const [authReady, setAuthReady] = useState(false);
+  const [cloudSyncing, setCloudSyncing] = useState(false);
   const [authModalTab, setAuthModalTab] = useState<'login' | 'register' | null>(null);
 
   const [profile, setProfile] = useState<PlayerProfile>(() => loadPlayerProfile());
@@ -142,8 +161,109 @@ export default function App() {
     return () => document.removeEventListener('fullscreenchange', onFs);
   }, []);
 
-  // Load user's online exams & history when logging in
-  const handleAuthSuccess = async (user: AuthUser) => {
+  // Listen for persisted Google (Firebase Auth) sessions
+  useEffect(() => {
+    const unsub = onAuthStateChanged(auth, async (fbUser) => {
+      if (!fbUser) {
+        setGoogleUser(null);
+        setAuthReady(true);
+        return;
+      }
+      try {
+        const account = await ensureUserProfile(fbUser);
+        setGoogleUser(account);
+        setProfile((prev) => {
+          const next: PlayerProfile = {
+            ...prev,
+            nickname: prev.nickname?.trim() ? prev.nickname : account.nickname,
+            avatarId: account.avatarId,
+            color: account.color,
+          };
+          savePlayerProfile(next);
+          return next;
+        });
+        const [cloudExams, cloudHistory] = await Promise.all([
+          fetchCloudExams(fbUser.uid),
+          fetchCloudHistory(fbUser.uid),
+        ]);
+        setExams(cloudExams);
+        setHistory(cloudHistory);
+      } catch (err) {
+        console.error('Firebase restore error:', err);
+      } finally {
+        setAuthReady(true);
+      }
+    });
+    return () => unsub();
+  }, []);
+
+  const handleGoogleSignIn = async () => {
+    setErrorBanner(null);
+    setCloudSyncing(true);
+    try {
+      const fbUser = await signInWithGooglePopup();
+      const { account, exams: mergedExams, history: mergedHistory } =
+        await syncExamsAndHistoryToGoogle(fbUser, profile, exams, history, authUser?.username);
+      setGoogleUser(account);
+      const nextProfile: PlayerProfile = {
+        id: authUser ? authUser.id : account.uid,
+        username: authUser?.username,
+        nickname: profile.nickname?.trim() || account.nickname,
+        avatarId: account.avatarId,
+        color: account.color,
+      };
+      setProfile(nextProfile);
+      savePlayerProfile(nextProfile);
+      setExams(mergedExams);
+      setHistory(mergedHistory);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Không thể đăng nhập bằng Google.';
+      setErrorBanner(msg);
+      throw err;
+    } finally {
+      setCloudSyncing(false);
+    }
+  };
+
+  const handleLinkGoogle = async (linkedUserOverride?: AuthUser) => {
+    const activeUser = linkedUserOverride ?? authUser;
+    setErrorBanner(null);
+    setCloudSyncing(true);
+    try {
+      const fbUser = await signInWithGooglePopup();
+      const {
+        account,
+        exams: mergedExams,
+        history: mergedHistory,
+      } = await syncExamsAndHistoryToGoogle(
+        fbUser,
+        activeUser
+          ? {
+              id: activeUser.id,
+              username: activeUser.username,
+              nickname: activeUser.nickname,
+              avatarId: activeUser.avatarId,
+              color: activeUser.color,
+            }
+          : profile,
+        exams,
+        history,
+        activeUser?.username
+      );
+      setGoogleUser(account);
+      setExams(mergedExams);
+      setHistory(mergedHistory);
+    } catch (err) {
+      setErrorBanner(
+        err instanceof Error ? err.message : 'Không thể liên kết tài khoản Google.'
+      );
+    } finally {
+      setCloudSyncing(false);
+    }
+  };
+
+  // Load user's online exams & history when logging in with custom username/password
+  const handleAuthSuccess = async (user: AuthUser, shouldLinkGoogle = false) => {
     setAuthUser(user);
     const syncedProfile: PlayerProfile = {
       id: user.id,
@@ -154,21 +274,72 @@ export default function App() {
     };
     setProfile(syncedProfile);
     savePlayerProfile(syncedProfile);
+    let loadedExams: Exam[] = exams;
+    let loadedHistory: HistoryEntry[] = history;
     try {
       const [onlineExams, onlineHistory] = await Promise.all([
         fetchOnlineExams(),
         fetchOnlineHistory(),
       ]);
-      setExams(onlineExams);
-      setHistory(onlineHistory);
+      loadedExams = onlineExams;
+      loadedHistory = onlineHistory;
+      if (!googleUser) {
+        setExams(onlineExams);
+        setHistory(onlineHistory);
+      }
     } catch {
       // keep current state on transient error
+    }
+
+    if (shouldLinkGoogle) {
+      setCloudSyncing(true);
+      try {
+        const fbUser = await signInWithGooglePopup();
+        const {
+          account,
+          exams: mergedExams,
+          history: mergedHistory,
+        } = await syncExamsAndHistoryToGoogle(
+          fbUser,
+          syncedProfile,
+          loadedExams,
+          loadedHistory,
+          user.username
+        );
+        setGoogleUser(account);
+        setExams(mergedExams);
+        setHistory(mergedHistory);
+      } catch (err) {
+        setErrorBanner(
+          err instanceof Error
+            ? `Đã tạo tài khoản @${user.username}, nhưng liên kết Google thất bại: ${err.message}`
+            : 'Chưa liên kết được Google.'
+        );
+      } finally {
+        setCloudSyncing(false);
+      }
+    } else if (googleUser && auth.currentUser) {
+      // Already signed into Google on this browser -> record link and keep cloud synced
+      await syncExamsAndHistoryToGoogle(
+        auth.currentUser,
+        syncedProfile,
+        loadedExams,
+        loadedHistory,
+        user.username
+      )
+        .then(({ account, exams: mergedExams, history: mergedHistory }) => {
+          setGoogleUser(account);
+          setExams(mergedExams);
+          setHistory(mergedHistory);
+        })
+        .catch(() => {});
     }
   };
 
   const handleLogout = async () => {
-    await logoutAccount();
+    await Promise.all([logoutAccount(), signOutGoogle()]);
     setAuthUser(null);
+    setGoogleUser(null);
     setExams(loadExams());
     setHistory(loadHistory());
   };
@@ -314,7 +485,13 @@ export default function App() {
       results: sub.results,
     };
 
-    if (authUser) {
+    if (googleUser) {
+      saveCloudHistory(googleUser.uid, entry).catch((err) =>
+        console.error('saveCloudHistory failed:', err)
+      );
+      if (authUser) saveOnlineHistory(entry);
+      setHistory((prev) => [entry, ...prev].slice(0, 40));
+    } else if (authUser) {
       saveOnlineHistory(entry);
       setHistory((prev) => [entry, ...prev].slice(0, 40));
     } else {
@@ -324,11 +501,26 @@ export default function App() {
         return next;
       });
     }
-  }, [snapshot, profile.id, authUser]);
+  }, [snapshot, profile.id, authUser, googleUser]);
 
   const handleUpdateProfile = (next: PlayerProfile) => {
     setProfile(next);
     savePlayerProfile(next);
+    if (googleUser) {
+      updateCloudProfile(googleUser.uid, {
+        nickname: next.nickname,
+        avatarId: next.avatarId,
+        color: next.color,
+      })
+        .then(() =>
+          setGoogleUser((cur) =>
+            cur
+              ? { ...cur, nickname: next.nickname, avatarId: next.avatarId, color: next.color }
+              : cur
+          )
+        )
+        .catch(() => {});
+    }
     if (authUser) {
       updateAccountProfile({
         nickname: next.nickname,
@@ -341,7 +533,22 @@ export default function App() {
   };
 
   const handleSaveExam = async (exam: Exam) => {
-    if (authUser) {
+    if (googleUser) {
+      try {
+        const saved = await saveCloudExam(googleUser.uid, exam);
+        setExams((prev) => {
+          const exists = prev.some((e) => e.id === saved.id);
+          return exists ? prev.map((e) => (e.id === saved.id ? saved : e)) : [saved, ...prev];
+        });
+        if (authUser) saveOnlineExam(saved).catch(() => {});
+      } catch (err) {
+        setErrorBanner(
+          err instanceof Error
+            ? `Không thể lưu đề lên Google Firebase: ${err.message}`
+            : 'Không thể lưu đề lên đám mây.'
+        );
+      }
+    } else if (authUser) {
       try {
         const saved = await saveOnlineExam(exam);
         setExams((prev) => {
@@ -364,7 +571,11 @@ export default function App() {
   };
 
   const handleDeleteExam = async (examId: string) => {
-    if (authUser) {
+    if (googleUser) {
+      await deleteCloudExam(googleUser.uid, examId).catch(() => {});
+      if (authUser) await deleteOnlineExam(examId).catch(() => {});
+      setExams((prev) => prev.filter((e) => e.id !== examId));
+    } else if (authUser) {
       await deleteOnlineExam(examId).catch(() => {});
       setExams((prev) => prev.filter((e) => e.id !== examId));
     } else {
@@ -568,9 +779,17 @@ export default function App() {
         {view === 'home' && (
           <HomeView
             authUser={authUser}
+            googleUser={googleUser}
+            cloudSyncing={cloudSyncing || !authReady}
             profile={profile}
             onUpdateProfile={handleUpdateProfile}
             onOpenAuth={(tab = 'login') => setAuthModalTab(tab)}
+            onGoogleSignIn={() => {
+              handleGoogleSignIn().catch(() => {});
+            }}
+            onLinkGoogle={() => {
+              handleLinkGoogle().catch(() => {});
+            }}
             onLogout={handleLogout}
             exams={exams}
             initialJoinCode={initialJoinCode}
@@ -688,8 +907,9 @@ export default function App() {
             entries={history}
             onRetryWrong={handleRetryWrong}
             onClearHistory={() => {
+              if (googleUser) clearCloudHistory(googleUser.uid).catch(() => {});
               if (authUser) clearOnlineHistory();
-              else saveHistory([]);
+              if (!googleUser && !authUser) saveHistory([]);
               setHistory([]);
             }}
             onBack={() => setView('home')}
@@ -716,12 +936,13 @@ export default function App() {
         <span className="hidden sm:inline">{audioPrefs.lofiEnabled ? 'Lofi: Bật' : 'Lofi'}</span>
       </button>
 
-      {/* Auth Modal (Register / Login with username & password) */}
+      {/* Auth Modal (Google Sign-In + Register / Login with username & password) */}
       {authModalTab && (
         <AuthModal
           defaultTab={authModalTab}
           onClose={() => setAuthModalTab(null)}
           onSuccess={handleAuthSuccess}
+          onGoogleSignIn={handleGoogleSignIn}
         />
       )}
 
@@ -770,33 +991,60 @@ export default function App() {
                 </button>
               </div>
 
-              <div className="p-3.5 rounded-xl bg-[#F4F7FC] dark:bg-[#101726] flex items-center justify-between gap-2">
-                <span className="text-xs font-bold flex items-center gap-2">
-                  <UserCheck className="w-4 h-4 text-[#4A6FA5]" />
-                  {authUser ? `@${authUser.username}` : 'Chưa đăng nhập'}
-                </span>
-                {authUser ? (
+              <div className="p-3.5 rounded-xl bg-[#F4F7FC] dark:bg-[#101726] space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-bold flex items-center gap-2 min-w-0 truncate">
+                    <UserCheck className="w-4 h-4 text-[#4A6FA5] shrink-0" />
+                    <span className="truncate">
+                      {googleUser
+                        ? googleUser.email
+                        : authUser
+                          ? `@${authUser.username}`
+                          : 'Chưa đăng nhập'}
+                    </span>
+                  </span>
+                  {googleUser || authUser ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        handleLogout();
+                        setShowSettingsDrawer(false);
+                      }}
+                      className="text-xs font-bold text-[#B53440] underline cursor-pointer shrink-0"
+                    >
+                      Đăng xuất
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowSettingsDrawer(false);
+                        setAuthModalTab('login');
+                      }}
+                      className="text-xs font-bold text-[#4A6FA5] underline cursor-pointer shrink-0"
+                    >
+                      Đăng nhập
+                    </button>
+                  )}
+                </div>
+                {authUser && !googleUser && (
                   <button
                     type="button"
-                    onClick={() => {
-                      handleLogout();
-                      setShowSettingsDrawer(false);
-                    }}
-                    className="text-xs font-bold text-[#B53440] underline cursor-pointer"
-                  >
-                    Đăng xuất
-                  </button>
-                ) : (
-                  <button
-                    type="button"
+                    disabled={cloudSyncing}
                     onClick={() => {
                       setShowSettingsDrawer(false);
-                      setAuthModalTab('login');
+                      handleLinkGoogle().catch(() => {});
                     }}
-                    className="text-xs font-bold text-[#4A6FA5] underline cursor-pointer"
+                    className="w-full h-9 rounded-lg bg-white dark:bg-[#182235] border border-[#6BB884] text-[#1E4D2D] dark:text-[#98D8AA] text-xs font-bold cursor-pointer disabled:opacity-50"
                   >
-                    Đăng nhập
+                    Liên kết Google để lưu đề vĩnh viễn
                   </button>
+                )}
+                {googleUser && (
+                  <p className="text-[11px] font-semibold text-[#3D6E4C] dark:text-[#98D8AA]">
+                    Đã đồng bộ đề thi &amp; lịch sử trên Firebase
+                    {authUser ? ` (liên kết @${authUser.username})` : ''}.
+                  </p>
                 )}
               </div>
 

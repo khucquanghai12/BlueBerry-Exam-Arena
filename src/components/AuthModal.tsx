@@ -1,18 +1,41 @@
 import React, { useState } from 'react';
-import { Loader2, LogIn, UserPlus, X } from 'lucide-react';
+import { Cloud, Loader2, LogIn, UserPlus, X } from 'lucide-react';
 import type { AuthUser, AvatarId } from '../types';
 import { AVATAR_OPTIONS, BlueberryAvatar } from './PixelAssets';
 import { loginAccount, registerAccount } from '../services/authClient';
 
+export const GoogleGIcon: React.FC<{ className?: string }> = ({ className = 'w-4 h-4' }) => (
+  <svg viewBox="0 0 24 24" className={className} aria-hidden="true">
+    <path
+      fill="#4285F4"
+      d="M23.52 12.27c0-.85-.08-1.68-.22-2.48H12v4.69h6.46c-.28 1.5-1.12 2.77-2.39 3.62v3.01h3.87c2.26-2.08 3.58-5.15 3.58-8.84z"
+    />
+    <path
+      fill="#34A853"
+      d="M12 24c3.24 0 5.95-1.07 7.94-2.91l-3.87-3.01c-1.07.72-2.45 1.15-4.07 1.15-3.13 0-5.78-2.11-6.73-4.96H1.27v3.11C3.25 21.3 7.31 24 12 24z"
+    />
+    <path
+      fill="#FBBC05"
+      d="M5.27 14.27A7.22 7.22 0 0 1 4.9 12c0-.79.14-1.56.37-2.27V6.62H1.27A11.98 11.98 0 0 0 0 12c0 1.94.46 3.77 1.27 5.38l4-3.11z"
+    />
+    <path
+      fill="#EA4335"
+      d="M12 4.77c1.76 0 3.34.61 4.58 1.8l3.44-3.44C17.95 1.19 15.24 0 12 0 7.31 0 3.25 2.7 1.27 6.62l4 3.11c.95-2.85 3.6-4.96 6.73-4.96z"
+    />
+  </svg>
+);
+
 interface AuthModalProps {
   onClose: () => void;
-  onSuccess: (user: AuthUser) => void;
+  onSuccess: (user: AuthUser, shouldLinkGoogle?: boolean) => void;
+  onGoogleSignIn: () => Promise<void>;
   defaultTab?: 'login' | 'register';
 }
 
 export const AuthModal: React.FC<AuthModalProps> = ({
   onClose,
   onSuccess,
+  onGoogleSignIn,
   defaultTab = 'login',
 }) => {
   const [tab, setTab] = useState<'login' | 'register'>(defaultTab);
@@ -20,8 +43,23 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   const [password, setPassword] = useState('');
   const [nickname, setNickname] = useState('');
   const [avatarId, setAvatarId] = useState<AvatarId>('scholar');
+  const [linkGoogleAfterRegister, setLinkGoogleAfterRegister] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [googleBusy, setGoogleBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const handleGoogleClick = async () => {
+    setError(null);
+    setGoogleBusy(true);
+    try {
+      await onGoogleSignIn();
+      onClose();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Không thể đăng nhập bằng Google.');
+    } finally {
+      setGoogleBusy(false);
+    }
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -30,7 +68,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     try {
       if (tab === 'login') {
         const res = await loginAccount({ username, password });
-        onSuccess(res.user);
+        onSuccess(res.user, false);
       } else {
         const opt = AVATAR_OPTIONS.find((a) => a.id === avatarId);
         const res = await registerAccount({
@@ -40,7 +78,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
           avatarId,
           color: opt?.bodyColor ?? '#4A6FA5',
         });
-        onSuccess(res.user);
+        onSuccess(res.user, linkGoogleAfterRegister);
       }
       onClose();
     } catch (err) {
@@ -52,7 +90,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
 
   return (
     <div className="fixed inset-0 z-50 bg-[#1B2B44]/60 backdrop-blur-sm flex items-center justify-center p-4">
-      <div className="w-full max-w-md bg-white dark:bg-[#182235] rounded-2xl border border-[#DCE6F3] dark:border-[#26344E] p-6 sm:p-7 shadow-2xl space-y-5">
+      <div className="w-full max-w-md max-h-[92vh] overflow-y-auto bg-white dark:bg-[#182235] rounded-2xl border border-[#DCE6F3] dark:border-[#26344E] p-6 sm:p-7 shadow-2xl space-y-5">
         <div className="flex items-start justify-between gap-4">
           <div className="flex items-center gap-3">
             <BlueberryAvatar avatarId={avatarId} size={46} />
@@ -61,7 +99,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                 {tab === 'login' ? 'Đăng nhập tài khoản' : 'Tạo tài khoản mới'}
               </h2>
               <p className="text-xs text-[#526580] dark:text-[#A9BAD3]">
-                Lưu đề thi &amp; lịch sử trực tuyến trên máy chủ riêng
+                Lưu đề thi &amp; lịch sử vĩnh viễn trên Google (Firebase) hoặc tài khoản riêng
               </p>
             </div>
           </div>
@@ -72,6 +110,23 @@ export const AuthModal: React.FC<AuthModalProps> = ({
           >
             <X className="w-4 h-4" />
           </button>
+        </div>
+
+        {/* One-Click Google Sign-In */}
+        <button
+          type="button"
+          disabled={googleBusy || busy}
+          onClick={handleGoogleClick}
+          className="btn-tactile w-full h-12 px-4 rounded-xl bg-white dark:bg-[#101726] border-2 border-[#C9D7EA] border-b-[#9FB8DB] dark:border-[#2E4263] hover:border-[#4A6FA5] text-[#22324A] dark:text-[#F1F5FB] font-bold text-sm flex items-center justify-center gap-2.5 disabled:opacity-55 cursor-pointer"
+        >
+          {googleBusy ? <Loader2 className="w-4 h-4 animate-spin" /> : <GoogleGIcon className="w-5 h-5" />}
+          <span>Tiếp tục với Google (Lưu đề đám mây)</span>
+        </button>
+
+        <div className="flex items-center gap-3 text-[11px] font-bold text-[#7A8CA8]">
+          <span className="h-px flex-1 bg-[#DCE6F3] dark:bg-[#26344E]" />
+          <span>hoặc dùng tài khoản thường</span>
+          <span className="h-px flex-1 bg-[#DCE6F3] dark:bg-[#26344E]" />
         </div>
 
         {/* Tab Switch */}
@@ -178,6 +233,23 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                   ))}
                 </div>
               </div>
+
+              <label className="flex items-start gap-2.5 p-3 rounded-xl bg-[#E8F7EC] dark:bg-[#152A1D] border border-[#6BB884]/45 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={linkGoogleAfterRegister}
+                  onChange={(e) => setLinkGoogleAfterRegister(e.target.checked)}
+                  className="mt-0.5 accent-[#4A6FA5] w-4 h-4 shrink-0"
+                />
+                <span className="text-xs leading-snug text-[#1E4D2D] dark:text-[#C5F2D2]">
+                  <strong className="flex items-center gap-1">
+                    <Cloud className="w-3.5 h-3.5" /> Liên kết luôn với Google sau khi tạo
+                  </strong>
+                  <span className="opacity-85">
+                    Đồng bộ &amp; lưu vĩnh viễn đề thi trên Firebase Firestore (không mất khi đổi máy hay server ngủ).
+                  </span>
+                </span>
+              </label>
             </>
           )}
 
@@ -189,7 +261,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
 
           <button
             type="submit"
-            disabled={busy}
+            disabled={busy || googleBusy}
             className="w-full h-12 rounded-xl bg-[#4A6FA5] hover:bg-[#3A5B8C] disabled:opacity-50 text-white font-bold text-sm flex items-center justify-center gap-2 cursor-pointer"
           >
             {busy && <Loader2 className="w-4 h-4 animate-spin" />}

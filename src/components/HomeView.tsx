@@ -17,6 +17,8 @@ import {
 import type { AuthUser, AvatarId, Exam, GameMode, PlayerProfile } from '../types';
 import { AVATAR_OPTIONS, BlueberryAvatar, PixelCrown } from './PixelAssets';
 import { GAME_MODES } from './GameModesCatalog';
+import { GoogleGIcon } from './AuthModal';
+import type { GoogleAccountInfo } from '../services/firebaseStore';
 
 const HERO_MOUNTAIN_IMG = '/src/assets/images/blueberry_hero_mountain_1798452530710.jpg';
 const EMPTY_STUDIO_IMG = '/src/assets/images/blueberry_empty_studio_1798452528891.jpg';
@@ -30,9 +32,13 @@ const MODE_THUMBNAILS: Record<GameMode, string> = {
 
 interface HomeViewProps {
   authUser: AuthUser | null;
+  googleUser: GoogleAccountInfo | null;
+  cloudSyncing: boolean;
   profile: PlayerProfile;
   onUpdateProfile: (next: PlayerProfile) => void;
   onOpenAuth: (tab?: 'login' | 'register') => void;
+  onGoogleSignIn: () => void;
+  onLinkGoogle: () => void;
   onLogout: () => void;
   exams: Exam[];
   initialJoinCode: string;
@@ -52,9 +58,13 @@ interface HomeViewProps {
 
 export const HomeView: React.FC<HomeViewProps> = ({
   authUser,
+  googleUser,
+  cloudSyncing,
   profile,
   onUpdateProfile,
   onOpenAuth,
+  onGoogleSignIn,
+  onLinkGoogle,
   onLogout,
   exams,
   initialJoinCode,
@@ -153,41 +163,72 @@ export const HomeView: React.FC<HomeViewProps> = ({
             )}
 
             {/* Account Status Bar */}
-            {authUser ? (
-              <div className="flex items-center justify-between gap-3 p-3 rounded-xl bg-[#98D8AA]/18 border border-[#6BB884]/40">
-                <div className="flex items-center gap-3 min-w-0">
-                  <button
-                    type="button"
-                    onClick={() => setShowAvatarPicker((v) => !v)}
-                    className="cursor-pointer shrink-0"
-                    title="Đổi avatar"
-                  >
-                    <BlueberryAvatar avatarId={profile.avatarId} size={40} />
-                  </button>
-                  <div className="min-w-0">
-                    <p className="text-sm font-bold text-[#22324A] dark:text-[#F1F5FB] truncate">
-                      {profile.nickname}
-                    </p>
-                    <p className="text-xs text-[#3D6E4C] dark:text-[#A9E0BA] truncate">
-                      Tài khoản @{authUser.username} · Đã đồng bộ online
-                    </p>
+            {googleUser || authUser ? (
+              <div className="space-y-2 p-3 rounded-xl bg-[#98D8AA]/18 border border-[#6BB884]/40">
+                <div className="flex flex-wrap items-center justify-between gap-2.5">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <button
+                      type="button"
+                      onClick={() => setShowAvatarPicker((v) => !v)}
+                      className="cursor-pointer shrink-0"
+                      title="Đổi avatar"
+                    >
+                      <BlueberryAvatar avatarId={profile.avatarId} size={40} />
+                    </button>
+                    <div className="min-w-0">
+                      <p className="text-sm font-bold text-[#22324A] dark:text-[#F1F5FB] truncate">
+                        {profile.nickname}
+                      </p>
+                      <p className="text-xs text-[#3D6E4C] dark:text-[#A9E0BA] truncate">
+                        {googleUser
+                          ? `${authUser ? `@${authUser.username} · ` : ''}Google: ${googleUser.email} · Đã lưu đám mây`
+                          : `Tài khoản @${authUser!.username} · Chưa liên kết Google`}
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {!googleUser && authUser && (
+                      <button
+                        type="button"
+                        disabled={cloudSyncing}
+                        onClick={onLinkGoogle}
+                        className="h-9 px-3 rounded-lg bg-white dark:bg-[#101726] border border-[#6BB884] text-[#1E4D2D] dark:text-[#98D8AA] text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                      >
+                        <GoogleGIcon className="w-3.5 h-3.5" />
+                        <span>{cloudSyncing ? 'Đang liên kết...' : 'Liên kết Google'}</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={onLogout}
+                      className="h-9 px-3 rounded-lg bg-white dark:bg-[#101726] border border-[#D4DFEE] dark:border-[#2A3A57] text-xs font-bold flex items-center gap-1.5 cursor-pointer shrink-0"
+                    >
+                      <LogOut className="w-3.5 h-3.5" />
+                      <span>Đăng xuất</span>
+                    </button>
                   </div>
                 </div>
-                <button
-                  type="button"
-                  onClick={onLogout}
-                  className="h-9 px-3 rounded-lg bg-white dark:bg-[#101726] border border-[#D4DFEE] dark:border-[#2A3A57] text-xs font-bold flex items-center gap-1.5 cursor-pointer shrink-0"
-                >
-                  <LogOut className="w-3.5 h-3.5" />
-                  <span>Đăng xuất</span>
-                </button>
+                {!googleUser && authUser && (
+                  <p className="text-[11px] font-semibold text-[#3D6E4C] dark:text-[#A9E0BA]">
+                    Mẹo: Liên kết với Google để lưu đề vĩnh viễn trên Firebase, không bị mất khi server miễn phí khởi động lại.
+                  </p>
+                )}
               </div>
             ) : (
-              <div className="flex flex-wrap items-center justify-between gap-3 p-3 rounded-xl bg-[#F4F7FC] dark:bg-[#101726] border border-[#D7E2F1] dark:border-[#2A3A57]">
+              <div className="flex flex-wrap items-center justify-between gap-2.5 p-3 rounded-xl bg-[#F4F7FC] dark:bg-[#101726] border border-[#D7E2F1] dark:border-[#2A3A57]">
                 <p className="text-xs font-semibold text-[#526580] dark:text-[#A9BAD3]">
-                  Đăng nhập để lưu đề thi &amp; lịch sử trực tuyến (không cần Google)
+                  Đăng nhập Google để lưu đề thi &amp; lịch sử vĩnh viễn trên đám mây
                 </p>
-                <div className="flex gap-2">
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    disabled={cloudSyncing}
+                    onClick={onGoogleSignIn}
+                    className="h-9 px-3 rounded-lg bg-white dark:bg-[#182235] border border-[#C9D7EA] dark:border-[#2F4162] hover:border-[#4A6FA5] text-xs font-bold flex items-center gap-1.5 cursor-pointer whitespace-nowrap disabled:opacity-50"
+                  >
+                    <GoogleGIcon className="w-3.5 h-3.5" />
+                    <span>{cloudSyncing ? 'Đang vào...' : 'Google'}</span>
+                  </button>
                   <button
                     type="button"
                     onClick={() => onOpenAuth('login')}
@@ -208,7 +249,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
             )}
 
             {/* Quick Nickname / Guest Join */}
-            {!authUser && (
+            {!authUser && !googleUser && (
               <div className="flex gap-3 items-center">
                 <button
                   type="button"
@@ -311,8 +352,12 @@ export const HomeView: React.FC<HomeViewProps> = ({
               Kho đề thi của bạn
             </h2>
             <p className="text-sm text-[#526580] dark:text-[#A9BAD3] mt-1">
-              {authUser ? `Lưu trên tài khoản @${authUser.username}` : 'Lưu tạm trên trình duyệt'} ·{' '}
-              {exams.length === 0 ? 'Chưa có đề thi nào' : `${exams.length} đề thi`}
+              {googleUser
+                ? `Lưu vĩnh viễn trên Google (${googleUser.email})`
+                : authUser
+                  ? `Lưu trên tài khoản @${authUser.username}`
+                  : 'Lưu tạm trên trình duyệt'}{' '}
+              · {exams.length === 0 ? 'Chưa có đề thi nào' : `${exams.length} đề thi`}
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">

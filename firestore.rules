@@ -1,0 +1,189 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string
+        && id.size() >= 1
+        && id.size() <= 128
+        && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isSignedIn() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidAvatarId(avatarId) {
+      return avatarId is string
+        && avatarId in ['scholar', 'crown', 'leaf', 'glasses', 'cap', 'star', 'sleepy', 'chef'];
+    }
+
+    function isValidMode(mode) {
+      return mode is string && mode in ['exam', 'peak', 'race', 'survival'];
+    }
+
+    function isValidUserProfile(data, userId) {
+      return data.uid is string
+        && data.uid == userId
+        && data.uid == request.auth.uid
+        && isValidId(data.uid)
+        && data.email is string
+        && data.email.size() >= 3
+        && data.email.size() <= 254
+        && data.nickname is string
+        && data.nickname.size() >= 1
+        && data.nickname.size() <= 40
+        && isValidAvatarId(data.avatarId)
+        && data.color is string
+        && data.color.size() >= 1
+        && data.color.size() <= 20
+        && (!('linkedUsername' in data) || (data.linkedUsername is string && data.linkedUsername.size() <= 40))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidExam(data, userId) {
+      return data.ownerId is string
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && isValidId(data.ownerId)
+        && data.title is string
+        && data.title.size() >= 1
+        && data.title.size() <= 200
+        && data.subject is string
+        && data.subject.size() <= 100
+        && data.description is string
+        && data.description.size() <= 1000
+        && (data.durationMinutes is int || data.durationMinutes is float)
+        && data.durationMinutes >= 1
+        && data.durationMinutes <= 300
+        && data.questions is list
+        && data.questions.size() <= 150
+        && (data.questions.size() == 0 || data.questions[0] is map)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidHistory(data, userId) {
+      return data.ownerId is string
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && isValidId(data.ownerId)
+        && data.roomCode is string
+        && data.roomCode.size() <= 20
+        && data.examTitle is string
+        && data.examTitle.size() <= 200
+        && data.examSubject is string
+        && data.examSubject.size() <= 100
+        && isValidMode(data.mode)
+        && (data.playedAt is int || data.playedAt is float)
+        && data.playedAt > 0
+        && (data.score is int || data.score is float)
+        && (data.maxScore is int || data.maxScore is float)
+        && (data.correctCount is int || data.correctCount is float)
+        && (data.totalQuestions is int || data.totalQuestions is float)
+        && (data.rank is int || data.rank is float)
+        && (data.totalPlayers is int || data.totalPlayers is float)
+        && data.wrongQuestions is list
+        && data.wrongQuestions.size() <= 150
+        && (data.wrongQuestions.size() == 0 || data.wrongQuestions[0] is map)
+        && data.createdAt is timestamp;
+    }
+
+    // Private User Profile (strictly owner-only read/write, PII isolated)
+    match /users/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if false;
+
+      allow create: if isOwner(userId)
+        && isValidId(userId)
+        && incoming().keys().hasAll(['uid', 'email', 'nickname', 'avatarId', 'color', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['uid', 'email', 'nickname', 'avatarId', 'color', 'linkedUsername', 'createdAt', 'updatedAt'])
+        && isValidUserProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isOwner(userId)
+        && isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action: Update display profile or link custom username
+          incoming().diff(existing()).affectedKeys().hasOnly(['nickname', 'avatarId', 'color', 'linkedUsername', 'updatedAt']) ||
+          // Action: Refresh verified email if changed by Google
+          incoming().diff(existing()).affectedKeys().hasOnly(['email', 'updatedAt'])
+        );
+
+      allow delete: if false;
+
+      // Saved Exams subcollection (owner-only)
+      match /exams/{examId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(examId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+
+        allow create: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(examId)
+          && incoming().keys().hasAll(['ownerId', 'title', 'subject', 'description', 'durationMinutes', 'questions', 'createdAt', 'updatedAt'])
+          && incoming().keys().hasOnly(['ownerId', 'title', 'subject', 'description', 'durationMinutes', 'questions', 'createdAt', 'updatedAt'])
+          && isValidExam(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+
+        allow update: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(examId)
+          && isValidExam(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'subject', 'description', 'durationMinutes', 'questions', 'updatedAt']);
+
+        allow delete: if isOwner(userId) && isValidId(userId) && isValidId(examId);
+      }
+
+      // Match / Exam History subcollection (owner-only, append-only + delete)
+      match /history/{historyId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(historyId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+
+        allow create: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(historyId)
+          && incoming().keys().hasAll([
+            'ownerId', 'roomCode', 'examTitle', 'examSubject', 'mode',
+            'playedAt', 'score', 'maxScore', 'correctCount', 'totalQuestions',
+            'rank', 'totalPlayers', 'wrongQuestions', 'createdAt'
+          ])
+          && incoming().keys().hasOnly([
+            'ownerId', 'roomCode', 'examTitle', 'examSubject', 'mode',
+            'playedAt', 'score', 'maxScore', 'correctCount', 'totalQuestions',
+            'rank', 'totalPlayers', 'wrongQuestions', 'createdAt'
+          ])
+          && isValidHistory(incoming(), userId)
+          && incoming().createdAt == request.time;
+
+        allow update: if false;
+        allow delete: if isOwner(userId) && isValidId(userId) && isValidId(historyId);
+      }
+    }
+  }
+}
