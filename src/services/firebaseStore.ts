@@ -8,6 +8,7 @@ import {
   getDocs,
   limit,
   query,
+  runTransaction,
   serverTimestamp,
   setDoc,
   updateDoc,
@@ -143,6 +144,8 @@ export async function signOutGoogle(): Promise<void> {
   await signOut(auth).catch(() => {});
 }
 
+const inflightProfileEnsures = new Map<string, Promise<GoogleAccountInfo>>();
+
 export async function ensureUserProfile(
   user: User,
   defaults?: { nickname?: string; avatarId?: AvatarId; color?: string; linkedUsername?: string }
@@ -151,72 +154,87 @@ export async function ensureUserProfile(
   const ref = doc(db, 'users', user.uid);
   const email = (user.email || '').trim().slice(0, 254);
 
-  try {
-    const snap = await getDoc(ref);
-    if (snap.exists()) {
-      const data = snap.data() as Record<string, unknown>;
-      const currentEmail = typeof data.email === 'string' ? data.email : '';
-      const currentLinked =
-        typeof data.linkedUsername === 'string' ? data.linkedUsername : undefined;
+  const key = `${user.uid}__${defaults?.linkedUsername || ''}`;
+  const existingPromise = inflightProfileEnsures.get(key);
+  if (existingPromise) return existingPromise;
 
-      // Sync verified email if Google email updated
-      if (email && email !== currentEmail) {
-        await updateDoc(ref, { email, updatedAt: serverTimestamp() });
-      }
-      // Attach linkedUsername if newly linking an account
-      if (defaults?.linkedUsername && defaults.linkedUsername !== currentLinked) {
-        await updateDoc(ref, {
-          linkedUsername: defaults.linkedUsername.slice(0, 40),
+  const task = (async (): Promise<GoogleAccountInfo> => {
+    try {
+      return await runTransaction(db, async (tx) => {
+        const snap = await tx.get(ref);
+        if (snap.exists()) {
+          const data = snap.data() as Record<string, unknown>;
+          const currentEmail = typeof data.email === 'string' ? data.email : '';
+          const currentLinked =
+            typeof data.linkedUsername === 'string' ? data.linkedUsername : undefined;
+
+          const nextLinked =
+            defaults?.linkedUsername?.trim().slice(0, 40) || currentLinked;
+
+          if (email && email !== currentEmail) {
+            tx.update(ref, { email, updatedAt: serverTimestamp() });
+          } else if (defaults?.linkedUsername && nextLinked !== currentLinked) {
+            tx.update(ref, { linkedUsername: nextLinked, updatedAt: serverTimestamp() });
+          }
+
+          return {
+            uid: user.uid,
+            email: email || currentEmail,
+            nickname:
+              typeof data.nickname === 'string' && data.nickname.trim()
+                ? data.nickname
+                : (user.displayName || 'Học viên').slice(0, 40),
+            avatarId: safeAvatarId(data.avatarId),
+            color: typeof data.color === 'string' && data.color.trim() ? data.color : '#4A6FA5',
+            photoURL: user.photoURL || undefined,
+            linkedUsername: nextLinked,
+          };
+        }
+
+        const nickname = (
+          defaults?.nickname ||
+          user.displayName ||
+          email.split('@')[0] ||
+          'Học viên'
+        )
+          .trim()
+          .slice(0, 40);
+        const avatarId = safeAvatarId(defaults?.avatarId);
+        const color = (defaults?.color || '#4A6FA5').slice(0, 20);
+
+        const payload: Record<string, unknown> = {
+          uid: user.uid,
+          email: email || 'user@example.com',
+          nickname: nickname || 'Học viên',
+          avatarId,
+          color,
+          createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
-        });
-      }
+        };
+        if (defaults?.linkedUsername?.trim()) {
+          payload.linkedUsername = defaults.linkedUsername.trim().slice(0, 40);
+        }
 
-      return {
-        uid: user.uid,
-        email: email || currentEmail,
-        nickname:
-          typeof data.nickname === 'string' && data.nickname.trim()
-            ? data.nickname
-            : (user.displayName || 'Học viên').slice(0, 40),
-        avatarId: safeAvatarId(data.avatarId),
-        color: typeof data.color === 'string' && data.color.trim() ? data.color : '#4A6FA5',
-        photoURL: user.photoURL || undefined,
-        linkedUsername: defaults?.linkedUsername || currentLinked,
-      };
+        tx.set(ref, payload);
+        return {
+          uid: user.uid,
+          email: String(payload.email),
+          nickname: String(payload.nickname),
+          avatarId,
+          color,
+          photoURL: user.photoURL || undefined,
+          linkedUsername: defaults?.linkedUsername?.trim().slice(0, 40),
+        };
+      });
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, path);
+    } finally {
+      inflightProfileEnsures.delete(key);
     }
+  })();
 
-    const nickname = (defaults?.nickname || user.displayName || email.split('@')[0] || 'Học viên')
-      .trim()
-      .slice(0, 40);
-    const avatarId = safeAvatarId(defaults?.avatarId);
-    const color = (defaults?.color || '#4A6FA5').slice(0, 20);
-
-    const payload: Record<string, unknown> = {
-      uid: user.uid,
-      email: email || 'user@example.com',
-      nickname: nickname || 'Học viên',
-      avatarId,
-      color,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    };
-    if (defaults?.linkedUsername) {
-      payload.linkedUsername = defaults.linkedUsername.trim().slice(0, 40);
-    }
-
-    await setDoc(ref, payload);
-    return {
-      uid: user.uid,
-      email: String(payload.email),
-      nickname: String(payload.nickname),
-      avatarId,
-      color,
-      photoURL: user.photoURL || undefined,
-      linkedUsername: defaults?.linkedUsername?.trim().slice(0, 40),
-    };
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, path);
-  }
+  inflightProfileEnsures.set(key, task);
+  return task;
 }
 
 export async function updateCloudProfile(
@@ -277,18 +295,20 @@ export async function saveCloudExam(uid: string, exam: Exam): Promise<Exam> {
   const sanitizedQuestions = (exam.questions ?? []).slice(0, 150).map((q, i) => sanitizeQuestion(q, i));
 
   try {
-    const existing = await getDoc(ref);
-    if (existing.exists()) {
-      await updateDoc(ref, {
-        title: sanitizedTitle,
-        subject: sanitizedSubject,
-        description: sanitizedDesc,
-        durationMinutes: sanitizedDuration,
-        questions: sanitizedQuestions,
-        updatedAt: serverTimestamp(),
-      });
-    } else {
-      await setDoc(ref, {
+    const existed = await runTransaction(db, async (tx) => {
+      const existing = await tx.get(ref);
+      if (existing.exists()) {
+        tx.update(ref, {
+          title: sanitizedTitle,
+          subject: sanitizedSubject,
+          description: sanitizedDesc,
+          durationMinutes: sanitizedDuration,
+          questions: sanitizedQuestions,
+          updatedAt: serverTimestamp(),
+        });
+        return true;
+      }
+      tx.set(ref, {
         ownerId: uid,
         title: sanitizedTitle,
         subject: sanitizedSubject,
@@ -298,7 +318,8 @@ export async function saveCloudExam(uid: string, exam: Exam): Promise<Exam> {
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
-    }
+      return false;
+    });
     const now = Date.now();
     return {
       ...exam,
@@ -309,7 +330,7 @@ export async function saveCloudExam(uid: string, exam: Exam): Promise<Exam> {
       description: sanitizedDesc,
       durationMinutes: sanitizedDuration,
       updatedAt: now,
-      createdAt: existing.exists() ? exam.createdAt || now : now,
+      createdAt: existed ? exam.createdAt || now : now,
     };
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);

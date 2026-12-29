@@ -120,6 +120,7 @@ export default function App() {
 
   const fileImportRef = useRef<HTMLInputElement>(null);
   const savedHistoryRoomRef = useRef<string | null>(null);
+  const googleActionInFlightRef = useRef<boolean>(false);
 
   const initialJoinCode = (() => {
     try {
@@ -169,6 +170,11 @@ export default function App() {
         setAuthReady(true);
         return;
       }
+      // If an explicit sign-in / link popup flow is currently running, let it handle profile + sync.
+      if (googleActionInFlightRef.current) {
+        setAuthReady(true);
+        return;
+      }
       try {
         const account = await ensureUserProfile(fbUser);
         setGoogleUser(account);
@@ -200,6 +206,7 @@ export default function App() {
   const handleGoogleSignIn = async () => {
     setErrorBanner(null);
     setCloudSyncing(true);
+    googleActionInFlightRef.current = true;
     try {
       const fbUser = await signInWithGooglePopup();
       const { account, exams: mergedExams, history: mergedHistory } =
@@ -221,6 +228,7 @@ export default function App() {
       setErrorBanner(msg);
       throw err;
     } finally {
+      googleActionInFlightRef.current = false;
       setCloudSyncing(false);
     }
   };
@@ -229,6 +237,7 @@ export default function App() {
     const activeUser = linkedUserOverride ?? authUser;
     setErrorBanner(null);
     setCloudSyncing(true);
+    googleActionInFlightRef.current = true;
     try {
       const fbUser = await signInWithGooglePopup();
       const {
@@ -258,6 +267,7 @@ export default function App() {
         err instanceof Error ? err.message : 'Không thể liên kết tài khoản Google.'
       );
     } finally {
+      googleActionInFlightRef.current = false;
       setCloudSyncing(false);
     }
   };
@@ -293,6 +303,7 @@ export default function App() {
 
     if (shouldLinkGoogle) {
       setCloudSyncing(true);
+      googleActionInFlightRef.current = true;
       try {
         const fbUser = await signInWithGooglePopup();
         const {
@@ -316,6 +327,7 @@ export default function App() {
             : 'Chưa liên kết được Google.'
         );
       } finally {
+        googleActionInFlightRef.current = false;
         setCloudSyncing(false);
       }
     } else if (googleUser && auth.currentUser) {
