@@ -117,6 +117,29 @@ export interface ChatStickerMessage {
   timestamp: number;
 }
 
+export interface ChatMessage {
+  id: string;
+  playerId: string;
+  nickname: string;
+  avatarId: AvatarId;
+  text: string;
+  kind: 'text' | 'sticker' | 'system';
+  timestamp: number;
+}
+
+export interface SharedExam {
+  id: string;
+  ownerId?: string;
+  authorName: string;
+  title: string;
+  subject: string;
+  description: string;
+  durationMinutes: number;
+  questions: Question[];
+  visibility: 'link';
+  createdAt: number;
+}
+
 export interface ReactionBurst {
   id: string;
   playerId: string;
@@ -252,6 +275,7 @@ export interface RoomSnapshot {
   tileMultipliers: Record<string, number>;
   sabotageFeed: SabotageEvent[];
   stickers: ChatStickerMessage[];
+  chatMessages: ChatMessage[];
   violations: ViolationLog[];
   questionStats: QuestionStat[];
   submissions: Record<string, PlayerSubmissionSummary>;
@@ -284,4 +308,5 @@ export type ActiveView =
   | 'arena'
   | 'results'
   | 'history'
-  | 'practice';
+  | 'practice'
+  | 'flashcard';

@@ -9,6 +9,7 @@ import {
   EyeOff,
   Flag,
   ImagePlus,
+  LogOut,
   Send,
   ShieldAlert,
   Square,
@@ -28,6 +29,7 @@ interface ExamModeViewProps {
   onViolation: (reason: 'tab_switch' | 'fullscreen_exit' | 'window_blur') => void;
   onSubmit: (answers: Record<string, AnswerValue>) => void;
   onHostEndExam: () => void;
+  onLeaveRoom?: () => void;
 }
 
 function isQuestionAnswered(q: Question, ans: AnswerValue | undefined): boolean {
@@ -53,6 +55,7 @@ export const ExamModeView: React.FC<ExamModeViewProps> = ({
   onViolation,
   onSubmit,
   onHostEndExam,
+  onLeaveRoom,
 }) => {
   const isHost = snapshot.hostId === currentPlayerId;
   const me = snapshot.players.find((p) => p.id === currentPlayerId);
@@ -234,6 +237,18 @@ export const ExamModeView: React.FC<ExamModeViewProps> = ({
           <p className="font-mono text-sm font-bold text-[#4A6FA5] dark:text-[#8FB2E5] tabular-nums">
             Đã trả lời {answeredCount}/{questions.length} câu
           </p>
+          {onLeaveRoom && (
+            <div className="pt-2">
+              <button
+                type="button"
+                onClick={onLeaveRoom}
+                className="btn-tactile h-11 px-5 rounded-xl bg-white dark:bg-[#101726] border-2 border-[#FF8B94] border-b-[#D96570] text-[#B53440] dark:text-[#FF9AA2] text-sm font-bold inline-flex items-center gap-2 hover:bg-[#FF8B94]/10 cursor-pointer"
+              >
+                <LogOut className="w-4 h-4" />
+                <span>Thoát phòng về Trang chủ</span>
+              </button>
+            </div>
+          )}
         </div>
       </div>
     );

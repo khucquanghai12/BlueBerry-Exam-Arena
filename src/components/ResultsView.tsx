@@ -2,7 +2,9 @@ import React, { useEffect, useMemo, useState } from 'react';
 import confetti from 'canvas-confetti';
 import {
   ArrowLeft,
+  Check,
   CheckCircle2,
+  Copy,
   Download,
   Loader2,
   RotateCcw,
@@ -42,6 +44,7 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
   const [aiExplanations, setAiExplanations] = useState<Record<string, string>>({});
   const [gradingKey, setGradingKey] = useState<string | null>(null);
   const [aiError, setAiError] = useState<string | null>(null);
+  const [copiedSummary, setCopiedSummary] = useState(false);
 
   useEffect(() => {
     audioEngine.playVictory();
@@ -95,6 +98,29 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
       CanhBaoChuyenTab: p.violationsCount,
     }));
     exportScoreboardCsv(`bang-diem-${snapshot.code}.csv`, rows);
+  };
+
+  const handleCopySummary = () => {
+    const modeLabel =
+      snapshot.settings.mode === 'peak'
+        ? 'Leo Núi Việt Quất'
+        : snapshot.settings.mode === 'race'
+          ? 'Đua Tốc Độ'
+          : snapshot.settings.mode === 'survival'
+            ? 'Sinh Tồn Đấu Trường'
+            : 'Thi Thử';
+    const lines = [
+      `🏆 KẾT QUẢ ${snapshot.examTitle.toUpperCase()} (${modeLabel} - Phòng #${snapshot.code})`,
+      ...ranked.slice(0, 15).map((p, idx) => {
+        const medal = idx === 0 ? '🥇' : idx === 1 ? '🥈' : idx === 2 ? '🥉' : `${idx + 1}.`;
+        const extra =
+          snapshot.settings.mode === 'peak' ? ` · Bậc ${p.step}/${snapshot.settings.mountainSteps}` : '';
+        return `${medal} ${p.nickname}: ${p.score}đ (${p.correctCount} đúng / ${p.wrongCount} sai${extra})`;
+      }),
+    ];
+    navigator.clipboard?.writeText(lines.join('\n')).catch(() => {});
+    setCopiedSummary(true);
+    setTimeout(() => setCopiedSummary(false), 2000);
   };
 
   const handleAskExplain = async (q: Question) => {
@@ -167,6 +193,18 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
         <div className="flex flex-wrap gap-2">
           <button
             type="button"
+            onClick={handleCopySummary}
+            className="h-10 px-4 rounded-xl bg-white dark:bg-[#182235] border border-[#D4DFEE] dark:border-[#2A3A57] text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+          >
+            {copiedSummary ? (
+              <Check className="w-4 h-4 text-[#4C9A65]" />
+            ) : (
+              <Copy className="w-4 h-4" />
+            )}
+            <span>{copiedSummary ? 'Đã chép bảng điểm' : 'Chép bảng điểm'}</span>
+          </button>
+          <button
+            type="button"
             onClick={handleExportCsv}
             className="h-10 px-4 rounded-xl bg-white dark:bg-[#182235] border border-[#D4DFEE] dark:border-[#2A3A57] text-xs font-bold flex items-center gap-1.5 cursor-pointer"
           >
@@ -198,7 +236,7 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
             className="h-10 px-4 rounded-xl bg-[#4A6FA5] hover:bg-[#3A5B8C] text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
           >
             <ArrowLeft className="w-4 h-4" />
-            <span>Trang chủ</span>
+            <span>Thoát phòng</span>
           </button>
         </div>
       </div>

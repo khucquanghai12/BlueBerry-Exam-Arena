@@ -185,5 +185,54 @@ service cloud.firestore {
         allow delete: if isOwner(userId) && isValidId(userId) && isValidId(historyId);
       }
     }
+
+    function isValidSharedExam(data) {
+      return data.ownerId is string
+        && data.ownerId == request.auth.uid
+        && isValidId(data.ownerId)
+        && data.authorName is string
+        && data.authorName.size() >= 1
+        && data.authorName.size() <= 40
+        && data.title is string
+        && data.title.size() >= 1
+        && data.title.size() <= 200
+        && data.subject is string
+        && data.subject.size() <= 100
+        && data.description is string
+        && data.description.size() <= 1000
+        && (data.durationMinutes is int || data.durationMinutes is float)
+        && data.durationMinutes >= 1
+        && data.durationMinutes <= 300
+        && data.questions is list
+        && data.questions.size() >= 1
+        && data.questions.size() <= 150
+        && data.questions[0] is map
+        && data.visibility == 'link'
+        && data.createdAt is timestamp;
+    }
+
+    // Link-shared immutable exam snapshots (zero PII, get-by-ID only, list disabled)
+    match /sharedExams/{shareId} {
+      allow get: if isValidId(shareId) && resource.data.visibility == 'link';
+      allow list: if false;
+
+      allow create: if isSignedIn()
+        && isValidId(shareId)
+        && incoming().keys().hasAll([
+          'ownerId', 'authorName', 'title', 'subject', 'description',
+          'durationMinutes', 'questions', 'visibility', 'createdAt'
+        ])
+        && incoming().keys().hasOnly([
+          'ownerId', 'authorName', 'title', 'subject', 'description',
+          'durationMinutes', 'questions', 'visibility', 'createdAt'
+        ])
+        && isValidSharedExam(incoming())
+        && incoming().createdAt == request.time;
+
+      allow update: if false;
+      allow delete: if isSignedIn()
+        && isValidId(shareId)
+        && existing().ownerId == request.auth.uid;
+    }
   }
 }

@@ -16,20 +16,23 @@ import {
   Unlock,
   UserX,
 } from 'lucide-react';
-import type { GameMode, ReactionBurst, RoomSettings, RoomSnapshot } from '../types';
+import type { ChatMessage, GameMode, ReactionBurst, RoomSettings, RoomSnapshot } from '../types';
 import { BlueberryAvatar, PixelCrown, STICKER_OPTIONS } from './PixelAssets';
 import { GAME_MODES, GAME_MODE_MAP } from './GameModesCatalog';
+import { RoomChatPanel } from './RoomChatPanel';
 
 interface LobbyViewProps {
   snapshot: RoomSnapshot;
   currentPlayerId: string;
   reactions: ReactionBurst[];
+  chatMessages: ChatMessage[];
   onUpdateSettings: (settings: Partial<RoomSettings>) => void;
   onToggleLock: () => void;
   onKick: (targetId: string) => void;
   onSwitchTeam: () => void;
   onSendReaction: (kind: ReactionBurst['kind']) => void;
   onSendSticker: (stickerId: string, text: string) => void;
+  onSendChat: (text: string) => void;
   onStart: () => void;
   onLeave: () => void;
 }
@@ -47,12 +50,14 @@ export const LobbyView: React.FC<LobbyViewProps> = ({
   snapshot,
   currentPlayerId,
   reactions,
+  chatMessages,
   onUpdateSettings,
   onToggleLock,
   onKick,
   onSwitchTeam,
   onSendReaction,
   onSendSticker,
+  onSendChat,
   onStart,
   onLeave,
 }) => {
@@ -89,8 +94,6 @@ export const LobbyView: React.FC<LobbyViewProps> = ({
     setCopiedLink(true);
     setTimeout(() => setCopiedLink(false), 1800);
   };
-
-  const lastSticker = snapshot.stickers[snapshot.stickers.length - 1];
 
   return (
     <div className="relative space-y-6 pb-20">
@@ -317,21 +320,16 @@ export const LobbyView: React.FC<LobbyViewProps> = ({
                 </button>
               ))}
             </div>
-
-            {lastSticker && (
-              <div className="pt-3 border-t border-[#EDF2F9] dark:border-[#24324A] space-y-2 max-h-36 overflow-y-auto">
-                {snapshot.stickers.slice(-4).map((msg) => (
-                  <div key={msg.id} className="flex items-center gap-2.5 text-sm">
-                    <BlueberryAvatar avatarId={msg.avatarId} size={26} />
-                    <span className="font-bold text-[#4A6FA5] dark:text-[#8FB2E5] shrink-0">
-                      {msg.nickname}:
-                    </span>
-                    <span className="text-[#3A4D68] dark:text-[#DCE6F5]">{msg.text}</span>
-                  </div>
-                ))}
-              </div>
-            )}
           </div>
+
+          {/* Inline Realtime Keyboard Chat */}
+          <RoomChatPanel
+            messages={chatMessages}
+            currentPlayerId={currentPlayerId}
+            onSendMessage={onSendChat}
+            variant="inline"
+            placeholder="Gõ tin nhắn trò chuyện với cả phòng (Enter để gửi)..."
+          />
         </div>
 
         {/* Settings Panel */}

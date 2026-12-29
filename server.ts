@@ -11,6 +11,7 @@ import type {
   AnswerValue,
   AuthUser,
   AvatarId,
+  ChatMessage,
   ChatStickerMessage,
   Exam,
   GameMode,
@@ -26,6 +27,7 @@ import type {
   RoomSnapshot,
   RoomStatus,
   SabotageEvent,
+  SharedExam,
   ViolationLog,
 } from './src/types.ts';
 
@@ -57,6 +59,7 @@ interface StoreShape {
   users: StoredUser[];
   exams: Exam[];
   histories: StoredHistoryEntry[];
+  sharedExams: SharedExam[];
 }
 
 function loadStore(): StoreShape {
@@ -65,18 +68,18 @@ function loadStore(): StoreShape {
       fs.mkdirSync(DATA_DIR, { recursive: true });
     }
     if (fs.existsSync(STORE_FILE)) {
-      const raw = fs.readFileSync(STORE_FILE, 'utf-8');
-      const parsed = JSON.parse(raw) as Partial<StoreShape>;
+      const raw = JSON.parse(fs.readFileSync(STORE_FILE, 'utf-8')) as Partial<StoreShape>;
       return {
-        users: Array.isArray(parsed.users) ? parsed.users : [],
-        exams: Array.isArray(parsed.exams) ? parsed.exams : [],
-        histories: Array.isArray(parsed.histories) ? parsed.histories : [],
+        users: Array.isArray(raw.users) ? raw.users : [],
+        exams: Array.isArray(raw.exams) ? raw.exams : [],
+        histories: Array.isArray(raw.histories) ? raw.histories : [],
+        sharedExams: Array.isArray(raw.sharedExams) ? raw.sharedExams : [],
       };
     }
   } catch (err) {
     console.error('Error loading persistent store:', err);
   }
-  return { users: [], exams: [], histories: [] };
+  return { users: [], exams: [], histories: [], sharedExams: [] };
 }
 
 const store: StoreShape = loadStore();
@@ -317,6 +320,43 @@ app.delete('/api/history', requireAuth, (req: AuthedRequest, res: Response) => {
 });
 
 // =========================================================================
+// PUBLIC LINK-SHARED EXAMS (Guest / Server fallback alongside Firestore)
+// =========================================================================
+
+app.post('/api/shared-exams', (req: Request, res: Response) => {
+  const rawExam = req.body?.exam as Partial<Exam> | undefined;
+  const rawAuthor = typeof req.body?.authorName === 'string' ? req.body.authorName.trim() : '';
+  if (!rawExam || !Array.isArray(rawExam.questions) || rawExam.questions.length === 0) {
+    return res.status(400).json({ error: 'Đề thi phải có ít nhất 1 câu hỏi để chia sẻ.' });
+  }
+  const shareId = `sh_${crypto.randomBytes(6).toString('base64url').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 10)}`;
+  const shared: SharedExam = {
+    id: shareId,
+    authorName: (rawAuthor || 'Học viên Blueberry').slice(0, 40),
+    title: String(rawExam.title ?? 'Đề thi chia sẻ').trim().slice(0, 200) || 'Đề thi chia sẻ',
+    subject: String(rawExam.subject ?? 'Tổng hợp').trim().slice(0, 100),
+    description: String(rawExam.description ?? '').trim().slice(0, 1000),
+    durationMinutes: Math.min(300, Math.max(1, Number(rawExam.durationMinutes) || 15)),
+    questions: rawExam.questions.slice(0, 150),
+    visibility: 'link',
+    createdAt: Date.now(),
+  };
+  store.sharedExams.unshift(shared);
+  if (store.sharedExams.length > 300) store.sharedExams.length = 300;
+  persistStore();
+  res.status(201).json({ share: shared });
+});
+
+app.get('/api/shared-exams/:id', (req: Request, res: Response) => {
+  const id = String(req.params.id ?? '').trim();
+  const found = store.sharedExams.find((s) => s.id === id);
+  if (!found) {
+    return res.status(404).json({ error: 'Không tìm thấy bộ đề chia sẻ này.' });
+  }
+  res.json({ share: found });
+});
+
+// =========================================================================
 // NON-AI FILE UTILITY ROUTE (All AI calls run directly with the user's BYOK key)
 // =========================================================================
 
@@ -377,6 +417,8 @@ interface ServerRoom {
   tileMultipliers: Record<string, number>;
   sabotageFeed: SabotageEvent[];
   stickers: ChatStickerMessage[];
+  chatMessages: ChatMessage[];
+  lastChatAt: Map<string, number>;
   violations: ViolationLog[];
   submissions: Map<string, PlayerSubmissionSummary>;
   answerLogs: Map<string, { attempts: number; correct: number }>;
@@ -468,6 +510,7 @@ function buildSnapshot(room: ServerRoom, viewerId: string): RoomSnapshot {
     tileMultipliers: room.status === 'FINISHED' ? room.tileMultipliers : {},
     sabotageFeed: room.sabotageFeed.slice(-12),
     stickers: room.stickers.slice(-30),
+    chatMessages: room.chatMessages.slice(-60),
     violations: isHost || room.status === 'FINISHED' ? room.violations.slice(-60) : [],
     questionStats: room.status === 'FINISHED' || isHost ? computeQuestionStats(room) : [],
     submissions: submissionsObj,
@@ -646,7 +689,13 @@ function resetPlayerForMatch(p: RoomPlayer, settings: RoomSettings) {
 
 function rankRoomPlayers(room: ServerRoom): RoomPlayer[] {
   return Array.from(room.players.values()).sort((a, b) => {
-    if (room.settings.mode === 'peak' && b.step !== a.step) return b.step - a.step;
+    if (room.settings.mode === 'peak') {
+      if (b.step !== a.step) return b.step - a.step;
+      if (a.submitted !== b.submitted) return a.submitted ? -1 : 1;
+      if (a.submitted && b.submitted && (a.submittedAt ?? Infinity) !== (b.submittedAt ?? Infinity)) {
+        return (a.submittedAt ?? Infinity) - (b.submittedAt ?? Infinity);
+      }
+    }
     if (room.settings.mode === 'race' && b.raceDistance !== a.raceDistance) {
       return b.raceDistance - a.raceDistance;
     }
@@ -826,6 +875,8 @@ wss.on('connection', (ws: WebSocket) => {
           tileMultipliers: {},
           sabotageFeed: [],
           stickers: [],
+          chatMessages: [],
+          lastChatAt: new Map(),
           violations: [],
           submissions: new Map(),
           answerLogs: new Map(),
@@ -958,12 +1009,21 @@ wss.on('connection', (ws: WebSocket) => {
       if (!sender) return;
 
       if (type === 'room:leave') {
-        room.sockets.delete(currentPlayerId);
+        const leavingWs = room.sockets.get(currentPlayerId);
+        if (leavingWs === ws) {
+          room.sockets.delete(currentPlayerId);
+        }
         if (room.status === 'LOBBY' && currentPlayerId !== room.hostId) {
           room.players.delete(currentPlayerId);
-        } else sender.connected = false;
+        } else if (room.status === 'FINISHED' && currentPlayerId !== room.hostId) {
+          // Keep submission record intact for leaderboard, just mark disconnected
+          sender.connected = false;
+        } else {
+          sender.connected = false;
+        }
         currentRoomCode = null;
         currentPlayerId = null;
+        sendJson(ws, { type: 'room:left' });
         broadcastRoom(room);
         return;
       }
@@ -1031,17 +1091,53 @@ wss.on('connection', (ws: WebSocket) => {
       }
 
       if (type === 'room:sticker') {
+        const text = String(msg.text ?? '').slice(0, 80);
+        const now = Date.now();
         room.stickers.push({
-          id: `s_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          id: `s_${now}_${Math.random().toString(36).slice(2, 6)}`,
           playerId: sender.id,
           nickname: sender.nickname,
           avatarId: sender.avatarId,
           stickerId: String(msg.stickerId ?? 'cheer').slice(0, 24),
-          text: String(msg.text ?? '').slice(0, 80),
-          timestamp: Date.now(),
+          text,
+          timestamp: now,
         });
         if (room.stickers.length > 50) room.stickers.shift();
+        const chatMsg: ChatMessage = {
+          id: `c_${now}_${Math.random().toString(36).slice(2, 6)}`,
+          playerId: sender.id,
+          nickname: sender.nickname,
+          avatarId: sender.avatarId,
+          text,
+          kind: 'sticker',
+          timestamp: now,
+        };
+        room.chatMessages.push(chatMsg);
+        if (room.chatMessages.length > 60) room.chatMessages.shift();
+        broadcastEvent(room, { type: 'room:chat', message: chatMsg });
         broadcastRoom(room);
+        return;
+      }
+
+      if (type === 'room:chat') {
+        const now = Date.now();
+        const lastAt = room.lastChatAt.get(sender.id) ?? 0;
+        if (now - lastAt < 350) return;
+        const cleanText = String(msg.text ?? '').replace(/\s+/g, ' ').trim().slice(0, 180);
+        if (!cleanText) return;
+        room.lastChatAt.set(sender.id, now);
+        const chatMsg: ChatMessage = {
+          id: `c_${now}_${Math.random().toString(36).slice(2, 6)}`,
+          playerId: sender.id,
+          nickname: sender.nickname,
+          avatarId: sender.avatarId,
+          text: cleanText,
+          kind: 'text',
+          timestamp: now,
+        };
+        room.chatMessages.push(chatMsg);
+        if (room.chatMessages.length > 60) room.chatMessages.shift();
+        broadcastEvent(room, { type: 'room:chat', message: chatMsg });
         return;
       }
 
@@ -1243,7 +1339,7 @@ wss.on('connection', (ws: WebSocket) => {
       }
 
       if (type === 'game:answer' && room.status === 'PLAYING' && room.settings.mode !== 'exam') {
-        if (sender.eliminated) return;
+        if (sender.eliminated || sender.submitted) return;
         const questionId = String(msg.questionId ?? '');
         const answer = msg.answer as AnswerValue | undefined;
         const elapsedMs = Math.max(0, Math.min(60000, Number(msg.elapsedMs) || 4000));
@@ -1355,7 +1451,49 @@ wss.on('connection', (ws: WebSocket) => {
 
         // Win checks per mode
         if (mode === 'peak' && sender.step >= room.settings.mountainSteps) {
-          finalizeRoom(room, sender.id);
+          // Do NOT end immediately when the first player summits!
+          // Wait until ALL players complete OR Host clicks "Kết thúc".
+          if (!sender.submitted) {
+            sender.submitted = true;
+            sender.submittedAt = Date.now();
+            if (!room.winnerId) room.winnerId = sender.id;
+            const finishedCount = Array.from(room.players.values()).filter((p) => p.submitted).length;
+            const totalCount = room.players.size;
+            const sysMsg: ChatMessage = {
+              id: `sys_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+              playerId: 'system',
+              nickname: 'Hệ thống',
+              avatarId: 'crown',
+              text: `🏔️ ${sender.nickname} đã chạm đỉnh Núi Việt Quất (#${finishedCount})!`,
+              kind: 'system',
+              timestamp: Date.now(),
+            };
+            room.chatMessages.push(sysMsg);
+            if (room.chatMessages.length > 60) room.chatMessages.shift();
+            broadcastEvent(room, { type: 'room:chat', message: sysMsg });
+            broadcastEvent(room, {
+              type: 'game:sabotage_banner',
+              event: {
+                id: `fin_${Date.now()}_${sender.id}`,
+                kind: 'shield',
+                fromId: sender.id,
+                fromNickname: sender.nickname,
+                targetId: sender.id,
+                targetNickname: sender.nickname,
+                blockedByShield: false,
+                message: `🏆 ${sender.nickname} đã lên đỉnh (#${finishedCount}/${totalCount})! Chờ mọi người về đích hoặc chủ phòng bấm Kết thúc.`,
+                timestamp: Date.now(),
+              },
+            });
+          }
+          const activePlayers = Array.from(room.players.values()).filter((p) => p.connected || p.submitted);
+          const everyoneDone =
+            activePlayers.length > 0 && activePlayers.every((p) => p.submitted);
+          if (everyoneDone) {
+            finalizeRoom(room, room.winnerId);
+          } else {
+            broadcastRoom(room);
+          }
         } else if (mode === 'race' && sender.raceDistance >= RACE_TARGET_DISTANCE) {
           finalizeRoom(room, sender.id);
         } else if (mode === 'survival' && room.players.size > 1) {

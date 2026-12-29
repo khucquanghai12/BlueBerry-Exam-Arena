@@ -16,7 +16,7 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import { OperationType, auth, db, googleProvider, handleFirestoreError } from '../firebase';
-import type { AvatarId, Exam, GameMode, HistoryEntry, PlayerProfile, Question } from '../types';
+import type { AvatarId, Exam, GameMode, HistoryEntry, PlayerProfile, Question, SharedExam } from '../types';
 
 const VALID_AVATARS: AvatarId[] = [
   'scholar',
@@ -491,3 +491,86 @@ export async function syncExamsAndHistoryToGoogle(
 
   return { account, exams: mergedExams, history: mergedHistory, uploadedCount };
 }
+
+function generateShareCode(): string {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789';
+  let out = 'sh_';
+  for (let i = 0; i < 10; i++) {
+    out += chars[Math.floor(Math.random() * chars.length)];
+  }
+  return out;
+}
+
+export async function createCloudSharedExam(
+  uid: string,
+  authorName: string,
+  exam: Exam
+): Promise<SharedExam> {
+  const shareId = generateShareCode();
+  const path = `sharedExams/${shareId}`;
+  const cleanAuthor = (authorName || 'Học viên').trim().slice(0, 40) || 'Học viên';
+  const sanitizedTitle = (exam.title || 'Đề thi chia sẻ').trim().slice(0, 200) || 'Đề thi chia sẻ';
+  const sanitizedSubject = (exam.subject || 'Tổng hợp').trim().slice(0, 100);
+  const sanitizedDesc = (exam.description || '').trim().slice(0, 1000);
+  const sanitizedDuration = Math.min(300, Math.max(1, Number(exam.durationMinutes) || 15));
+  const sanitizedQuestions = (exam.questions ?? []).slice(0, 150).map((q, i) => sanitizeQuestion(q, i));
+
+  if (sanitizedQuestions.length === 0) {
+    throw new Error('Đề thi phải có ít nhất 1 câu hỏi để chia sẻ.');
+  }
+
+  try {
+    await setDoc(doc(db, 'sharedExams', shareId), {
+      ownerId: uid,
+      authorName: cleanAuthor,
+      title: sanitizedTitle,
+      subject: sanitizedSubject,
+      description: sanitizedDesc,
+      durationMinutes: sanitizedDuration,
+      questions: sanitizedQuestions,
+      visibility: 'link',
+      createdAt: serverTimestamp(),
+    });
+    return {
+      id: shareId,
+      ownerId: uid,
+      authorName: cleanAuthor,
+      title: sanitizedTitle,
+      subject: sanitizedSubject,
+      description: sanitizedDesc,
+      durationMinutes: sanitizedDuration,
+      questions: exam.questions.slice(0, 150),
+      visibility: 'link',
+      createdAt: Date.now(),
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function fetchCloudSharedExam(shareId: string): Promise<SharedExam | null> {
+  const safeId = toValidDocId(shareId, 'sh');
+  const path = `sharedExams/${safeId}`;
+  try {
+    const snap = await getDoc(doc(db, 'sharedExams', safeId));
+    if (!snap.exists()) return null;
+    const data = snap.data() as Record<string, unknown>;
+    return {
+      id: snap.id,
+      ownerId: typeof data.ownerId === 'string' ? data.ownerId : undefined,
+      authorName: String(data.authorName ?? 'Ẩn danh'),
+      title: String(data.title ?? 'Đề thi chia sẻ'),
+      subject: String(data.subject ?? 'Tổng hợp'),
+      description: String(data.description ?? ''),
+      durationMinutes: Number(data.durationMinutes) || 15,
+      questions: Array.isArray(data.questions) ? (data.questions as Question[]) : [],
+      visibility: 'link',
+      createdAt: timestampToMs(data.createdAt),
+    };
+  } catch (error) {
+    // Return null so fallback server store can be checked without crashing guests
+    console.warn(`Could not read Firestore ${path}:`, error);
+    return null;
+  }
+}
+

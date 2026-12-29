@@ -12,13 +12,14 @@ import {
   ThumbsUp,
   Zap,
 } from 'lucide-react';
-import type { AnswerValue, PowerUpId, ReactionBurst, RoomSnapshot, SabotageEvent } from '../types';
+import type { AnswerValue, ChatMessage, PowerUpId, ReactionBurst, RoomSnapshot, SabotageEvent } from '../types';
 import { MathText } from './MathText';
 import { BlueberryAvatar, PixelCrown } from './PixelAssets';
 import { GAME_MODE_MAP, SABOTAGE_ITEMS, SABOTAGE_MAP } from './GameModesCatalog';
 import { BlueberryMountainSvg } from './BlueberryMountainSvg';
 import { QuickRaceTrack } from './QuickRaceTrack';
 import { SurvivalArenaStage } from './SurvivalArenaStage';
+import { RoomChatPanel } from './RoomChatPanel';
 import { audioEngine } from '../services/audio';
 
 export interface ArenaAnswerFeedback {
@@ -48,6 +49,7 @@ interface ArenaGameViewProps {
   currentPlayerId: string;
   lastFeedback: ArenaAnswerFeedback | null;
   reactions: ReactionBurst[];
+  chatMessages: ChatMessage[];
   inkBlobs: InkBlob[];
   onWipeInkBlob: (blobId: string) => void;
   sabotageBanner: SabotageEvent | null;
@@ -56,6 +58,7 @@ interface ArenaGameViewProps {
   onSubmitAnswer: (questionId: string, answer: AnswerValue, elapsedMs: number, timedOut?: boolean) => void;
   onUsePowerUp: (powerUpId: PowerUpId, questionId: string, targetId?: string) => void;
   onSendReaction: (kind: ReactionBurst['kind']) => void;
+  onSendChat: (text: string) => void;
   onHostEndGame: () => void;
   onClearFeedback: () => void;
 }
@@ -74,6 +77,7 @@ export const ArenaGameView: React.FC<ArenaGameViewProps> = ({
   currentPlayerId,
   lastFeedback,
   reactions,
+  chatMessages,
   inkBlobs,
   onWipeInkBlob,
   sabotageBanner,
@@ -82,6 +86,7 @@ export const ArenaGameView: React.FC<ArenaGameViewProps> = ({
   onSubmitAnswer,
   onUsePowerUp,
   onSendReaction,
+  onSendChat,
   onHostEndGame,
   onClearFeedback,
 }) => {
@@ -202,7 +207,7 @@ export const ArenaGameView: React.FC<ArenaGameViewProps> = ({
   };
 
   const sendAns = (answer: AnswerValue) => {
-    if (!currentQuestion || awaitingNext || isFrozen || me?.eliminated) return;
+    if (!currentQuestion || awaitingNext || isFrozen || me?.eliminated || (mode === 'peak' && me?.submitted)) return;
     onSubmitAnswer(currentQuestion.id, answer, Date.now() - qShownAtRef.current, false);
   };
 
@@ -211,6 +216,59 @@ export const ArenaGameView: React.FC<ArenaGameViewProps> = ({
     if (!isShuffleTrapped || shuffleOrder.length !== raw.length) return raw;
     return shuffleOrder.map((idx) => raw[idx]).filter(Boolean);
   }, [currentQuestion?.options, isShuffleTrapped, shuffleOrder]);
+
+  const peakFinishedCount = useMemo(
+    () => snapshot.players.filter((p) => p.submitted).length,
+    [snapshot.players]
+  );
+  const myPeakRank = useMemo(() => {
+    const sorted = [...snapshot.players].sort((a, b) => {
+      if (b.step !== a.step) return b.step - a.step;
+      if (a.submitted !== b.submitted) return a.submitted ? -1 : 1;
+      return (a.submittedAt ?? Infinity) - (b.submittedAt ?? Infinity);
+    });
+    return Math.max(1, sorted.findIndex((p) => p.id === currentPlayerId) + 1);
+  }, [snapshot.players, currentPlayerId]);
+
+  const isPeakWaiting = mode === 'peak' && Boolean(me?.submitted);
+  const isSpectating = Boolean(me?.eliminated) || isPeakWaiting;
+
+  // Fast keyboard shortcuts: A/B/C/D for MCQ answers, 1-6 for quick reactions (ignored when typing!)
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      const lower = e.key.toLowerCase();
+      if (['a', 'b', 'c', 'd'].includes(lower) && !isSpectating && !awaitingNext && !isFrozen) {
+        if (currentQuestion?.type === 'mcq_single') {
+          const idx = 'abcd'.indexOf(lower);
+          const opt = displayOptions[idx];
+          if (opt) {
+            e.preventDefault();
+            onSubmitAnswer(currentQuestion.id, { selectedOptionIds: [opt.id] }, Date.now() - qShownAtRef.current, false);
+          }
+        }
+      } else if (['1', '2', '3', '4', '5', '6'].includes(e.key)) {
+        const idx = Number(e.key) - 1;
+        const r = SPECTATOR_REACTIONS[idx];
+        if (r) {
+          audioEngine.playPop();
+          onSendReaction(r.kind);
+        }
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [currentQuestion, displayOptions, isSpectating, awaitingNext, isFrozen, onSubmitAnswer, onSendReaction]);
 
   const wrongFlash = lastFeedback && !lastFeedback.isCorrect && !lastFeedback.shieldSaved;
 
@@ -323,7 +381,11 @@ export const ArenaGameView: React.FC<ArenaGameViewProps> = ({
                 className="btn-tactile h-9 px-3.5 rounded-xl bg-[#FF8B94] hover:bg-[#F2747E] border-[#C95761] text-[#401217] font-bold text-xs flex items-center gap-1.5 cursor-pointer"
               >
                 <Square className="w-3.5 h-3.5 fill-current" />
-                <span>Kết thúc sớm</span>
+                <span>
+                  {mode === 'peak'
+                    ? `Kết thúc (${peakFinishedCount}/${snapshot.players.length} xong)`
+                    : 'Kết thúc sớm'}
+                </span>
               </button>
             )}
           </div>
@@ -386,8 +448,43 @@ export const ArenaGameView: React.FC<ArenaGameViewProps> = ({
             </div>
           )}
 
+          {/* Peak Summit Waiting Mode (First finishers wait until all finish or Host ends) */}
+          {isPeakWaiting && me && (
+            <div className="flex-1 flex flex-col justify-center bg-white dark:bg-[#182235] rounded-3xl border-2 border-[#6BB884] p-8 text-center space-y-4 shadow-md">
+              <BlueberryAvatar avatarId={me.avatarId} size={76} crownTop={myPeakRank === 1} bob className="mx-auto" />
+              <div className="space-y-1">
+                <p className="text-xs font-mono font-bold text-[#3E8255] dark:text-[#98D8AA]">
+                  HOÀN THÀNH · HẠNG #{myPeakRank} · {peakFinishedCount}/{snapshot.players.length} ĐÃ VỀ ĐÍCH
+                </p>
+                <h3 className="text-2xl font-display font-bold text-[#22324A] dark:text-[#F1F5FB]">
+                  Bạn đã chạm đỉnh Núi Việt Quất!
+                </h3>
+                <p className="text-sm text-[#526580] dark:text-[#A9BAD3] max-w-md mx-auto">
+                  Trận đấu chỉ kết thúc khi tất cả mọi người hoàn thành hoặc chủ phòng bấm Kết thúc. Hãy thả cảm xúc và chat cổ vũ bạn bè nhé!
+                </p>
+              </div>
+              <div className="flex flex-wrap justify-center gap-2.5 pt-2">
+                {SPECTATOR_REACTIONS.map((item, idx) => (
+                  <button
+                    key={item.kind}
+                    type="button"
+                    onClick={() => {
+                      audioEngine.playPop();
+                      onSendReaction(item.kind);
+                    }}
+                    className="btn-tactile h-11 px-4 rounded-2xl bg-[#F4F7FC] dark:bg-[#101726] border-[#C9D7EA] dark:border-[#2C4266] font-bold text-xs flex items-center gap-2 cursor-pointer"
+                  >
+                    {item.icon}
+                    <span>{item.label}</span>
+                    <span className="font-mono text-[10px] opacity-55">[{idx + 1}]</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
           {/* Blueberry Peak Sabotage Item Bar */}
-          {!me?.eliminated && mode === 'peak' && snapshot.settings.enablePowerUps && me && (
+          {!isSpectating && mode === 'peak' && snapshot.settings.enablePowerUps && me && (
             <div className="bg-white dark:bg-[#182235] rounded-2xl border-2 border-[#DCE6F3] dark:border-[#26344E] p-3.5 space-y-2.5 shadow-sm">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
@@ -467,7 +564,7 @@ export const ArenaGameView: React.FC<ArenaGameViewProps> = ({
           )}
 
           {/* Active Question Card */}
-          {!me?.eliminated && currentQuestion && (
+          {!isSpectating && currentQuestion && (
             <div
               className={`relative flex-1 bg-white dark:bg-[#182235] rounded-3xl border-2 p-6 sm:p-7 space-y-5 shadow-md overflow-hidden transition-colors flex flex-col ${
             wrongFlash
@@ -724,8 +821,45 @@ export const ArenaGameView: React.FC<ArenaGameViewProps> = ({
           )}
             </div>
           )}
+
+          {/* Compact Quick Reactions + Keyboard Shortcut Hint */}
+          {!isSpectating && (
+            <div className="flex flex-wrap items-center justify-between gap-2 px-1">
+              <div className="flex flex-wrap items-center gap-1.5">
+                {SPECTATOR_REACTIONS.map((item, idx) => (
+                  <button
+                    key={item.kind}
+                    type="button"
+                    title={`${item.label} (phím ${idx + 1})`}
+                    onClick={() => {
+                      audioEngine.playPop();
+                      onSendReaction(item.kind);
+                    }}
+                    className="h-8 px-2 rounded-lg bg-white dark:bg-[#182235] border border-[#DCE6F3] dark:border-[#26344E] hover:border-[#4A6FA5] flex items-center gap-1 cursor-pointer active:scale-90 transition-transform"
+                  >
+                    {item.icon}
+                    <span className="font-mono text-[10px] font-bold text-[#6B7E99] hidden sm:inline">
+                      {idx + 1}
+                    </span>
+                  </button>
+                ))}
+              </div>
+              <span className="text-[11px] font-semibold text-[#6B7E99] dark:text-[#96A9C6] hidden md:inline">
+                Phím tắt: A/B/C/D chọn đáp án · 1–6 cảm xúc
+              </span>
+            </div>
+          )}
         </div>
       </div>
+
+      {/* Floating Keyboard Live Chat Drawer */}
+      <RoomChatPanel
+        messages={chatMessages}
+        currentPlayerId={currentPlayerId}
+        onSendMessage={onSendChat}
+        variant="floating"
+        placeholder="Chat nhanh với phòng (Enter gửi, Esc đóng)..."
+      />
     </div>
   );
 };

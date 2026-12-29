@@ -1,5 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  Award,
+  HelpCircle,
   Maximize2,
   Minimize2,
   Moon,
@@ -16,6 +18,7 @@ import type {
   ActiveView,
   AnswerValue,
   AuthUser,
+  ChatMessage,
   EssayGradeResult,
   Exam,
   GameMode,
@@ -27,6 +30,7 @@ import type {
   RoomSettings,
   RoomSnapshot,
   SabotageEvent,
+  SharedExam,
 } from './types';
 import { HomeView } from './components/HomeView';
 import { CreatorStudio } from './components/CreatorStudio';
@@ -40,17 +44,32 @@ import { AuthModal } from './components/AuthModal';
 import { AiGenerateExamModal } from './components/AiGenerateExamModal';
 import { AiSettingsModal } from './components/AiSettingsModal';
 import { AiKeyPromptModal } from './components/AiKeyPromptModal';
+import { OnboardingTourModal } from './components/OnboardingTourModal';
+import { ShareExamModal } from './components/ShareExamModal';
+import { ImportSharedExamModal } from './components/ImportSharedExamModal';
+import { FlashcardView } from './components/FlashcardView';
+import { AchievementsModal } from './components/AchievementsModal';
 import { hasAiKey, parseExamFileWithUserAi } from './services/aiService';
+import { resolveSharedExam } from './services/shareExamService';
+import {
+  bumpAchievementStat,
+  loadAchievementStats,
+  markAchievementFlag,
+  updateAchievementMax,
+  type AchievementStats,
+} from './services/achievements';
 import {
   exportExamAsJson,
   loadAudioPrefs,
   loadExams,
   loadHistory,
+  loadOnboardingDone,
   loadPlayerProfile,
   loadTheme,
   saveAudioPrefs,
   saveExams,
   saveHistory,
+  saveOnboardingDone,
   savePlayerProfile,
   saveTheme,
 } from './services/storage';
@@ -104,6 +123,26 @@ export default function App() {
   const [showAiSettingsModal, setShowAiSettingsModal] = useState(false);
   const [keyPromptFeature, setKeyPromptFeature] = useState<string | null>(null);
   const [hasCustomAiKey, setHasCustomAiKey] = useState(() => hasAiKey());
+  const [showOnboarding, setShowOnboarding] = useState(() => {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      if (params.get('share') || params.get('room')) return false;
+    } catch {
+      // ignore
+    }
+    return !loadOnboardingDone();
+  });
+  const [showAchievements, setShowAchievements] = useState(false);
+  const [achievementStats, setAchievementStats] = useState<AchievementStats>(() =>
+    loadAchievementStats()
+  );
+  const [sharingExam, setSharingExam] = useState<Exam | null>(null);
+  const [flashcardExam, setFlashcardExam] = useState<Exam | null>(null);
+  const [sharedImportOpen, setSharedImportOpen] = useState(false);
+  const [sharedImportLoading, setSharedImportLoading] = useState(false);
+  const [sharedImportError, setSharedImportError] = useState<string | null>(null);
+  const [sharedImportData, setSharedImportData] = useState<SharedExam | null>(null);
+  const [sharedImportSaving, setSharedImportSaving] = useState(false);
 
   const [editingExam, setEditingExam] = useState<Exam | undefined>(undefined);
   const [studioOpenAi, setStudioOpenAi] = useState(false);
@@ -112,6 +151,7 @@ export default function App() {
   const [snapshot, setSnapshot] = useState<RoomSnapshot | null>(null);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
   const [reactions, setReactions] = useState<ReactionBurst[]>([]);
+  const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
   const [lastArenaFeedback, setLastArenaFeedback] = useState<ArenaAnswerFeedback | null>(null);
   const [inkBlobs, setInkBlobs] = useState<InkBlob[]>([]);
   const [sabotageBanner, setSabotageBanner] = useState<SabotageEvent | null>(null);
@@ -121,6 +161,7 @@ export default function App() {
   const fileImportRef = useRef<HTMLInputElement>(null);
   const savedHistoryRoomRef = useRef<string | null>(null);
   const googleActionInFlightRef = useRef<boolean>(false);
+  const activeRoomCodeRef = useRef<string | null>(null);
 
   const initialJoinCode = (() => {
     try {
@@ -130,6 +171,32 @@ export default function App() {
       return '';
     }
   })();
+
+  // Auto-open shared exam preview when user visits ?share=<id>
+  useEffect(() => {
+    let shareId = '';
+    try {
+      shareId = new URLSearchParams(window.location.search).get('share')?.trim() ?? '';
+    } catch {
+      shareId = '';
+    }
+    if (!shareId) return;
+    setSharedImportOpen(true);
+    setSharedImportLoading(true);
+    setSharedImportError(null);
+    resolveSharedExam(shareId)
+      .then((found) => {
+        if (!found) {
+          setSharedImportError('Không tìm thấy bộ đề chia sẻ này hoặc liên kết đã hết hạn.');
+        } else {
+          setSharedImportData(found);
+        }
+      })
+      .catch(() => {
+        setSharedImportError('Không thể tải bộ đề chia sẻ, vui lòng thử lại.');
+      })
+      .finally(() => setSharedImportLoading(false));
+  }, []);
 
   useEffect(() => {
     const root = document.documentElement;
@@ -364,8 +431,18 @@ export default function App() {
         setErrorBanner(String(msg.message ?? 'Đã có lỗi xảy ra.'));
         return;
       }
+      if (msg.type === 'room:joined') {
+        activeRoomCodeRef.current = String(msg.code ?? '') || null;
+        return;
+      }
+      if (msg.type === 'room:left') {
+        activeRoomCodeRef.current = null;
+        return;
+      }
       if (msg.type === 'room:kicked') {
+        activeRoomCodeRef.current = null;
         setSnapshot(null);
+        setChatMessages([]);
         setView('home');
         setErrorBanner(String(msg.message ?? 'Bạn đã bị mời ra khỏi phòng.'));
         return;
@@ -376,6 +453,14 @@ export default function App() {
         window.setTimeout(() => {
           setReactions((prev) => prev.filter((item) => item.id !== burst.id));
         }, 2300);
+        return;
+      }
+      if (msg.type === 'room:chat') {
+        const chatMsg = msg.message as ChatMessage;
+        setChatMessages((prev) => {
+          if (prev.some((m) => m.id === chatMsg.id)) return prev;
+          return [...prev.slice(-59), chatMsg];
+        });
         return;
       }
       if (msg.type === 'game:answer_result') {
@@ -443,7 +528,14 @@ export default function App() {
       }
       if (msg.type === 'room:state') {
         const nextSnap = msg.snapshot as RoomSnapshot;
+        // Ignore stale or broadcast updates for any room the user has already left!
+        if (!activeRoomCodeRef.current || nextSnap.code !== activeRoomCodeRef.current) {
+          return;
+        }
         setSnapshot(nextSnap);
+        if (Array.isArray(nextSnap.chatMessages)) {
+          setChatMessages(nextSnap.chatMessages);
+        }
         setErrorBanner(null);
 
         if (nextSnap.status === 'LOBBY' || nextSnap.status === 'COUNTDOWN') {
@@ -496,6 +588,13 @@ export default function App() {
       answers: sub.answers,
       results: sub.results,
     };
+
+    if (snapshot.settings.mode === 'peak') {
+      setAchievementStats(bumpAchievementStat('peakFinishes', 1));
+    }
+    if (sub.maxStreak > 0) {
+      setAchievementStats(updateAchievementMax('maxStreak', sub.maxStreak));
+    }
 
     if (googleUser) {
       saveCloudHistory(googleUser.uid, entry).catch((err) =>
@@ -672,10 +771,60 @@ export default function App() {
     realtimeClient.send({ type: 'room:join', code, player: profile });
   };
 
-  const handleLeaveRoom = () => {
-    realtimeClient.send({ type: 'room:leave' });
+  const handleSendChat = useCallback((text: string) => {
+    realtimeClient.send({ type: 'room:chat', text });
+    setAchievementStats(bumpAchievementStat('chatsSent', 1));
+  }, []);
+
+  const clearShareParam = () => {
+    try {
+      const url = new URL(window.location.href);
+      if (url.searchParams.has('share')) {
+        url.searchParams.delete('share');
+        window.history.replaceState({}, '', url.toString());
+      }
+    } catch {
+      // ignore
+    }
+  };
+
+  const clearUrlParam = (key: string) => {
+    try {
+      const url = new URL(window.location.href);
+      if (url.searchParams.has(key)) {
+        url.searchParams.delete(key);
+        window.history.replaceState({}, '', url.toString());
+      }
+    } catch {
+      // ignore
+    }
+  };
+
+  const leaveRoomSilently = () => {
+    if (activeRoomCodeRef.current || snapshot) {
+      realtimeClient.send({ type: 'room:leave' });
+    }
+    activeRoomCodeRef.current = null;
     setSnapshot(null);
+    setChatMessages([]);
+    setInkBlobs([]);
+    setSabotageBanner(null);
+    setFrozenNotice(null);
+    setPowerUpNotice(null);
+    setLastArenaFeedback(null);
+    clearUrlParam('room');
+  };
+
+  const handleLeaveRoom = () => {
+    leaveRoomSilently();
     setView('home');
+  };
+
+  const navigateTopLevel = (target: 'home' | 'studio' | 'history') => {
+    if (view === 'results' || view === 'practice' || view === 'flashcard') {
+      leaveRoomSilently();
+    }
+    setView(target);
   };
 
   const toggleFullscreen = () => {
@@ -686,6 +835,7 @@ export default function App() {
   const clearFeedback = useCallback(() => setLastArenaFeedback(null), []);
 
   const handleRetryWrong = (questions: Question[]) => {
+    leaveRoomSilently();
     setPracticeQuestions(questions);
     setView('practice');
   };
@@ -722,7 +872,7 @@ export default function App() {
         <div className="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-8">
           <button
             type="button"
-            onClick={() => (snapshot && view === 'lobby' ? setView('lobby') : setView('home'))}
+            onClick={() => (snapshot && view === 'lobby' ? setView('lobby') : navigateTopLevel('home'))}
             className="font-display text-lg sm:text-xl font-bold tracking-tight text-[#4A6FA5] dark:text-[#8FB2E5] whitespace-nowrap shrink-0 cursor-pointer"
           >
             Blueberry Exam Arena
@@ -731,7 +881,7 @@ export default function App() {
           <nav className="hidden md:flex items-center gap-6 text-sm font-bold text-[#526580] dark:text-[#A9BAD3]">
             <button
               type="button"
-              onClick={() => setView('home')}
+              onClick={() => navigateTopLevel('home')}
               className={`whitespace-nowrap shrink-0 hover:text-[#4A6FA5] cursor-pointer ${
                 view === 'home' ? 'text-[#4A6FA5] dark:text-[#F1F5FB] underline underline-offset-8 decoration-2' : ''
               }`}
@@ -743,7 +893,7 @@ export default function App() {
               onClick={() => {
                 setEditingExam(undefined);
                 setStudioOpenAi(false);
-                setView('studio');
+                navigateTopLevel('studio');
               }}
               className={`whitespace-nowrap shrink-0 hover:text-[#4A6FA5] cursor-pointer ${
                 view === 'studio' ? 'text-[#4A6FA5] dark:text-[#F1F5FB] underline underline-offset-8 decoration-2' : ''
@@ -753,7 +903,7 @@ export default function App() {
             </button>
             <button
               type="button"
-              onClick={() => setView('history')}
+              onClick={() => navigateTopLevel('history')}
               className={`whitespace-nowrap shrink-0 hover:text-[#4A6FA5] cursor-pointer ${
                 view === 'history' ? 'text-[#4A6FA5] dark:text-[#F1F5FB] underline underline-offset-8 decoration-2' : ''
               }`}
@@ -763,6 +913,24 @@ export default function App() {
           </nav>
 
           <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setShowOnboarding(true)}
+              title="Hướng dẫn từ A–Z"
+              className="btn-tactile h-10 px-3 rounded-xl bg-white dark:bg-[#182235] border-2 border-[#D4DFEE] border-b-[#B5C8E3] dark:border-[#2A3A57] text-[#4A6FA5] dark:text-[#8FB2E5] text-xs font-bold flex items-center gap-1.5 hover:border-[#4A6FA5] whitespace-nowrap cursor-pointer"
+            >
+              <HelpCircle className="w-4 h-4" />
+              <span className="hidden lg:inline">Hướng dẫn</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowAchievements(true)}
+              title="Huy hiệu & Thành tích"
+              className="btn-tactile h-10 px-3 rounded-xl bg-white dark:bg-[#182235] border-2 border-[#D4DFEE] border-b-[#B5C8E3] dark:border-[#2A3A57] text-[#D99B00] text-xs font-bold flex items-center gap-1.5 hover:border-[#D99B00] whitespace-nowrap cursor-pointer"
+            >
+              <Award className="w-4 h-4" />
+              <span className="hidden lg:inline">Huy hiệu</span>
+            </button>
             <button
               type="button"
               onClick={() => setShowAiSettingsModal(true)}
@@ -781,7 +949,7 @@ export default function App() {
               className="btn-tactile h-10 px-3.5 rounded-xl bg-white dark:bg-[#182235] border-2 border-[#D4DFEE] border-b-[#B5C8E3] dark:border-[#2A3A57] text-[#22324A] dark:text-[#E8EFFA] text-xs font-bold flex items-center gap-1.5 hover:border-[#4A6FA5] whitespace-nowrap cursor-pointer"
             >
               <Settings className="w-4 h-4" />
-              <span>Cài đặt</span>
+              <span className="hidden sm:inline">Cài đặt</span>
             </button>
           </div>
         </div>
@@ -814,6 +982,11 @@ export default function App() {
             }}
             onDeleteExam={handleDeleteExam}
             onExportExam={exportExamAsJson}
+            onShareExam={(exam) => setSharingExam(exam)}
+            onOpenFlashcards={(exam) => {
+              setFlashcardExam(exam);
+              setView('flashcard');
+            }}
             onUploadExamFileClick={() => fileImportRef.current?.click()}
             onOpenAiGenerate={() => {
               if (!hasAiKey()) setKeyPromptFeature('AI tự tạo đề thi theo chủ đề');
@@ -843,6 +1016,7 @@ export default function App() {
             snapshot={snapshot}
             currentPlayerId={profile.id}
             reactions={reactions}
+            chatMessages={chatMessages}
             onUpdateSettings={(settings) =>
               realtimeClient.send({ type: 'room:update_settings', settings })
             }
@@ -853,6 +1027,7 @@ export default function App() {
             onSendSticker={(stickerId, text) =>
               realtimeClient.send({ type: 'room:sticker', stickerId, text })
             }
+            onSendChat={handleSendChat}
             onStart={() => realtimeClient.send({ type: 'room:start' })}
             onLeave={handleLeaveRoom}
           />
@@ -870,6 +1045,7 @@ export default function App() {
               realtimeClient.send({ type: 'exam:submit', answers })
             }
             onHostEndExam={() => realtimeClient.send({ type: 'room:end' })}
+            onLeaveRoom={handleLeaveRoom}
           />
         )}
 
@@ -879,6 +1055,7 @@ export default function App() {
             currentPlayerId={profile.id}
             lastFeedback={lastArenaFeedback}
             reactions={reactions}
+            chatMessages={chatMessages}
             inkBlobs={inkBlobs}
             onWipeInkBlob={(blobId) =>
               setInkBlobs((prev) =>
@@ -897,6 +1074,7 @@ export default function App() {
               realtimeClient.send({ type: 'game:use_powerup', powerUpId, questionId, targetId })
             }
             onSendReaction={(kind) => realtimeClient.send({ type: 'room:reaction', kind })}
+            onSendChat={handleSendChat}
             onHostEndGame={() => realtimeClient.send({ type: 'room:end' })}
             onClearFeedback={clearFeedback}
           />
@@ -930,6 +1108,14 @@ export default function App() {
 
         {view === 'practice' && (
           <PracticeWrongView questions={practiceQuestions} onDone={() => setView('home')} />
+        )}
+
+        {view === 'flashcard' && flashcardExam && (
+          <FlashcardView
+            exam={flashcardExam}
+            onCardReviewed={() => setAchievementStats(bumpAchievementStat('flashcardsReviewed', 1))}
+            onBack={() => setView('home')}
+          />
         )}
       </main>
 
@@ -984,6 +1170,78 @@ export default function App() {
           featureName={keyPromptFeature}
           onClose={() => setKeyPromptFeature(null)}
           onOpenSettings={() => setShowAiSettingsModal(true)}
+        />
+      )}
+
+      {/* A-Z Onboarding Guide for New Users */}
+      {showOnboarding && (
+        <OnboardingTourModal
+          onClose={() => setShowOnboarding(false)}
+          onComplete={() => {
+            saveOnboardingDone(true);
+            setAchievementStats(markAchievementFlag('onboardingDone', true));
+          }}
+          onOpenAiSettings={() => setShowAiSettingsModal(true)}
+          onOpenAiGenerate={() => {
+            if (!hasAiKey()) setKeyPromptFeature('AI tự tạo đề thi theo chủ đề');
+            else setShowAiGenerateModal(true);
+          }}
+        />
+      )}
+
+      {/* Share Exam Link & QR Modal */}
+      {sharingExam && (
+        <ShareExamModal
+          exam={sharingExam}
+          authorName={profile.nickname || googleUser?.nickname || 'Học viên Blueberry'}
+          googleUid={googleUser?.uid}
+          onShared={() => setAchievementStats(bumpAchievementStat('examsShared', 1))}
+          onClose={() => setSharingExam(null)}
+        />
+      )}
+
+      {/* Shared Exam Preview / Import Modal (?share=<id>) */}
+      {sharedImportOpen && (
+        <ImportSharedExamModal
+          loading={sharedImportLoading}
+          error={sharedImportError}
+          sharedExam={sharedImportData}
+          saving={sharedImportSaving}
+          onSaveToLibrary={async (examCopy) => {
+            setSharedImportSaving(true);
+            await handleSaveExam(examCopy);
+            setAchievementStats(bumpAchievementStat('examsImported', 1));
+            setSharedImportSaving(false);
+            setSharedImportOpen(false);
+            clearShareParam();
+          }}
+          onSaveAndPlay={async (examCopy) => {
+            setSharedImportSaving(true);
+            await handleSaveExam(examCopy);
+            setAchievementStats(bumpAchievementStat('examsImported', 1));
+            setSharedImportSaving(false);
+            setSharedImportOpen(false);
+            clearShareParam();
+            if (!profile.nickname.trim()) {
+              setErrorBanner('Đã lưu bộ đề! Hãy nhập biệt danh hoặc đăng nhập để mở phòng Leo Núi.');
+            } else {
+              handleCreateRoom(examCopy, 'peak');
+            }
+          }}
+          onClose={() => {
+            setSharedImportOpen(false);
+            clearShareParam();
+          }}
+        />
+      )}
+
+      {/* Blueberry Achievements Modal */}
+      {showAchievements && (
+        <AchievementsModal
+          stats={achievementStats}
+          exams={exams}
+          history={history}
+          onClose={() => setShowAchievements(false)}
         />
       )}
 
@@ -1061,9 +1319,9 @@ export default function App() {
               </div>
 
               <div className="md:hidden grid grid-cols-3 gap-2">
-                <button type="button" onClick={() => { setView('home'); setShowSettingsDrawer(false); }} className="h-9 rounded-lg bg-[#F4F7FC] dark:bg-[#101726] text-xs font-bold cursor-pointer">Trang chủ</button>
-                <button type="button" onClick={() => { setEditingExam(undefined); setView('studio'); setShowSettingsDrawer(false); }} className="h-9 rounded-lg bg-[#F4F7FC] dark:bg-[#101726] text-xs font-bold cursor-pointer">Tạo đề</button>
-                <button type="button" onClick={() => { setView('history'); setShowSettingsDrawer(false); }} className="h-9 rounded-lg bg-[#F4F7FC] dark:bg-[#101726] text-xs font-bold cursor-pointer">Lịch sử</button>
+                <button type="button" onClick={() => { navigateTopLevel('home'); setShowSettingsDrawer(false); }} className="h-9 rounded-lg bg-[#F4F7FC] dark:bg-[#101726] text-xs font-bold cursor-pointer">Trang chủ</button>
+                <button type="button" onClick={() => { setEditingExam(undefined); navigateTopLevel('studio'); setShowSettingsDrawer(false); }} className="h-9 rounded-lg bg-[#F4F7FC] dark:bg-[#101726] text-xs font-bold cursor-pointer">Tạo đề</button>
+                <button type="button" onClick={() => { navigateTopLevel('history'); setShowSettingsDrawer(false); }} className="h-9 rounded-lg bg-[#F4F7FC] dark:bg-[#101726] text-xs font-bold cursor-pointer">Lịch sử</button>
               </div>
 
               <div className="space-y-2">

@@ -14,6 +14,7 @@ import {
 import {
   COMPATIBLE_PRESETS,
   DEFAULT_MODELS,
+  GEMINI_MODEL_PRESETS,
   clearAiKey,
   loadAiConfig,
   saveAiConfig,
@@ -183,10 +184,31 @@ export const AiSettingsModal: React.FC<AiSettingsModalProps> = ({ onClose, onSav
           )}
 
           {/* Model Name */}
-          <div className="space-y-1.5">
+          <div className="space-y-2">
             <label className="text-xs font-bold text-[#365480] dark:text-[#C5D6EE]">
               Tên Model (có thể tự gõ)
             </label>
+            {config.provider === 'gemini' && (
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-[11px] font-bold text-[#526580] dark:text-[#A9BAD3]">
+                  Gợi ý miễn phí:
+                </span>
+                {GEMINI_MODEL_PRESETS.map((preset) => (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    onClick={() => setConfig((prev) => ({ ...prev, modelName: preset.id }))}
+                    className={`h-7 px-2.5 rounded-lg border text-[11px] font-bold cursor-pointer transition-colors ${
+                      config.modelName === preset.id
+                        ? 'bg-[#4A6FA5] text-white border-[#2E4970]'
+                        : 'bg-[#F4F7FC] dark:bg-[#101726] border-[#C9D7EA] dark:border-[#2E4263] hover:border-[#4A6FA5]'
+                    }`}
+                  >
+                    {preset.label}
+                  </button>
+                ))}
+              </div>
+            )}
             <input
               type="text"
               value={config.modelName}
@@ -195,6 +217,55 @@ export const AiSettingsModal: React.FC<AiSettingsModalProps> = ({ onClose, onSav
               className="w-full h-11 px-3.5 rounded-xl bg-[#F4F7FC] dark:bg-[#101726] border-2 border-[#D4DFEE] dark:border-[#2A3A57] font-mono text-sm font-semibold focus:outline-none focus:border-[#4A6FA5]"
             />
           </div>
+
+          {/* Step-by-step free Gemini 4 Helium API key guide */}
+          {config.provider === 'gemini' && (
+            <div className="rounded-2xl bg-[#EEF4FC] dark:bg-[#101B2E] border border-[#C6DAF2] dark:border-[#284066] p-4 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-xs font-bold text-[#22324A] dark:text-[#F1F5FB]">
+                  Hướng dẫn lấy API Key Gemini 4 Helium miễn phí (4 bước)
+                </p>
+                <a
+                  href="https://aistudio.google.com/apikey"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="text-[11px] font-bold text-[#4A6FA5] dark:text-[#8FB2E5] hover:underline flex items-center gap-1"
+                >
+                  <span>Mở Google AI Studio</span>
+                  <ExternalLink className="w-3 h-3" />
+                </a>
+              </div>
+              <ol className="list-decimal list-inside space-y-1 text-xs font-semibold text-[#3A4D68] dark:text-[#C5D6EE] leading-relaxed">
+                <li>
+                  Truy cập{' '}
+                  <a
+                    href="https://aistudio.google.com/apikey"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="underline text-[#4A6FA5] dark:text-[#8FB2E5]"
+                  >
+                    aistudio.google.com/apikey
+                  </a>{' '}
+                  và đăng nhập bằng tài khoản Google.
+                </li>
+                <li>
+                  Bấm <strong>Create API Key</strong>, chọn dự án (hoặc tạo dự án mới) rồi sao chép
+                  mã bắt đầu bằng <span className="font-mono">AIza...</span>
+                </li>
+                <li>
+                  Dán mã vào ô <strong>API Key</strong> bên dưới và chọn model{' '}
+                  <span className="font-mono font-bold text-[#2D7A47] dark:text-[#98D8AA]">
+                    gemini-4-helium
+                  </span>{' '}
+                  (có gói miễn phí theo giới hạn lượt/phút &amp; lượt/ngày của Google AI Studio).
+                </li>
+                <li>
+                  Bấm <strong>Kiểm tra kết nối</strong> thấy báo xanh rồi bấm{' '}
+                  <strong>Lưu cài đặt</strong> là dùng được ngay!
+                </li>
+              </ol>
+            </div>
+          )}
 
           {/* API Key Input with Show/Hide & Clear */}
           <div className="space-y-1.5">

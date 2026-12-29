@@ -187,6 +187,68 @@
         "wrongQuestions",
         "createdAt"
       ]
+    },
+    "SharedExamDoc": {
+      "title": "SharedExamDoc",
+      "description": "Immutable link-shared exam snapshot containing zero PII, readable only by exact document ID.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the creator who shared the exam.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "authorName": {
+          "type": "string",
+          "description": "Public display nickname of the author (no email/PII).",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "subject": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "durationMinutes": {
+          "type": "number",
+          "description": "Exam duration in minutes (1 to 300)."
+        },
+        "questions": {
+          "type": "array",
+          "description": "Non-empty bounded list of exam questions (1 to 150)."
+        },
+        "visibility": {
+          "type": "string",
+          "enum": ["link"],
+          "description": "Link-only visibility flag."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp (immutable)."
+        }
+      },
+      "required": [
+        "ownerId",
+        "authorName",
+        "title",
+        "subject",
+        "description",
+        "durationMinutes",
+        "questions",
+        "visibility",
+        "createdAt"
+      ]
     }
   },
   "firestore": {
@@ -201,6 +263,10 @@
     "/users/{userId}/history/{historyId}": {
       "schema": { "$ref": "#/entities/HistoryDoc" },
       "description": "Private match/exam history belonging to userId."
+    },
+    "/sharedExams/{shareId}": {
+      "schema": { "$ref": "#/entities/SharedExamDoc" },
+      "description": "Link-shared immutable exam snapshots (zero PII, get-by-ID only, list disabled)."
     }
   }
 }

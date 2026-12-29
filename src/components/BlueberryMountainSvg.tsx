@@ -225,7 +225,12 @@ export const BlueberryMountainSvg: React.FC<BlueberryMountainSvgProps> = ({
               }`}
             >
               <span className="font-mono w-5 text-[#FFE066]">#{i + 1}</span>
-              <span className="truncate flex-1">{p.nickname}</span>
+              <span className="truncate flex-1">
+                {p.nickname}
+                {p.submitted && (
+                  <span className="ml-1 text-[10px] text-[#FFE066]">✓ Đỉnh</span>
+                )}
+              </span>
               {p.streak >= 3 && <span className="text-[10px] text-[#FFE066]">🔥{p.streak}</span>}
               <span className="font-mono tabular-nums text-[#98D8AA]">
                 {p.step}/{safeTotal}

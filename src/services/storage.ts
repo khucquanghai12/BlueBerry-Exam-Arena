@@ -7,6 +7,7 @@ const KEYS = {
   DRAFT_PREFIX: 'blueberry_arena_draft_',
   THEME: 'blueberry_arena_theme_v1',
   AUDIO: 'blueberry_arena_audio_v1',
+  ONBOARDING: 'blueberry_onboarding_done_v1',
 };
 
 function randomId(prefix: string): string {
@@ -197,3 +198,21 @@ export function exportScoreboardCsv(filename: string, rows: Array<Record<string,
   a.click();
   URL.revokeObjectURL(url);
 }
+
+export function loadOnboardingDone(): boolean {
+  try {
+    return localStorage.getItem(KEYS.ONBOARDING) === '1';
+  } catch {
+    return false;
+  }
+}
+
+export function saveOnboardingDone(done = true) {
+  try {
+    if (done) localStorage.setItem(KEYS.ONBOARDING, '1');
+    else localStorage.removeItem(KEYS.ONBOARDING);
+  } catch {
+    // ignore
+  }
+}
+

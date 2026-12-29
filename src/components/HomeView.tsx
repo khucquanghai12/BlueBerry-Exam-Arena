@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import {
   ArrowRight,
+  BookOpen,
   ClipboardCheck,
   Download,
   Gamepad2,
@@ -8,6 +9,8 @@ import {
   LogOut,
   Pencil,
   Plus,
+  Search,
+  Share2,
   Sparkles,
   Trash2,
   Upload,
@@ -47,6 +50,8 @@ interface HomeViewProps {
   onOpenStudio: (exam?: Exam, openAiImport?: boolean) => void;
   onDeleteExam: (examId: string) => void;
   onExportExam: (exam: Exam) => void;
+  onShareExam: (exam: Exam) => void;
+  onOpenFlashcards: (exam: Exam) => void;
   onUploadExamFileClick: () => void;
   onOpenAiGenerate: () => void;
   onOpenAiSettings: () => void;
@@ -73,6 +78,8 @@ export const HomeView: React.FC<HomeViewProps> = ({
   onOpenStudio,
   onDeleteExam,
   onExportExam,
+  onShareExam,
+  onOpenFlashcards,
   onUploadExamFileClick,
   onOpenAiGenerate,
   onOpenAiSettings,
@@ -87,6 +94,30 @@ export const HomeView: React.FC<HomeViewProps> = ({
   const [showAvatarPicker, setShowAvatarPicker] = useState(false);
   const [localWarning, setLocalWarning] = useState<string | null>(null);
   const [modePickerExam, setModePickerExam] = useState<Exam | null>(null);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [subjectFilter, setSubjectFilter] = useState('ALL');
+  const [sortBy, setSortBy] = useState<'recent' | 'questions' | 'title'>('recent');
+
+  const subjects = Array.from(
+    new Set(exams.map((e) => (e.subject || 'Tổng hợp').trim()).filter(Boolean))
+  );
+  const filteredExams = exams
+    .filter((e) => {
+      const q = searchQuery.trim().toLowerCase();
+      const matchQuery =
+        !q ||
+        e.title.toLowerCase().includes(q) ||
+        (e.subject || '').toLowerCase().includes(q) ||
+        (e.description || '').toLowerCase().includes(q);
+      const matchSubject =
+        subjectFilter === 'ALL' || (e.subject || 'Tổng hợp').trim() === subjectFilter;
+      return matchQuery && matchSubject;
+    })
+    .sort((a, b) => {
+      if (sortBy === 'questions') return b.questions.length - a.questions.length;
+      if (sortBy === 'title') return a.title.localeCompare(b.title, 'vi');
+      return b.updatedAt - a.updatedAt;
+    });
 
   const handleJoinSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -471,78 +502,139 @@ export const HomeView: React.FC<HomeViewProps> = ({
             </div>
           </div>
         ) : (
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
-            {exams.map((exam) => {
-              const essayCount = exam.questions.filter((q) => q.type === 'essay').length;
-              const objCount = exam.questions.length - essayCount;
-              return (
-                <article
-                  key={exam.id}
-                  className="flex flex-col justify-between bg-white dark:bg-[#182235] rounded-2xl border border-[#E2EAF5] dark:border-[#26344E] p-5 shadow-sm hover:border-[#6B8EBF] transition-colors"
+          <div className="space-y-4">
+            {/* Search, Subject Filter & Sort */}
+            <div className="flex flex-col sm:flex-row gap-2.5">
+              <div className="relative flex-1">
+                <Search className="w-4 h-4 text-[#6B7E99] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Tìm kiếm bộ đề theo tên, môn học..."
+                  className="w-full h-10 pl-10 pr-3 rounded-xl bg-white dark:bg-[#182235] border border-[#DCE6F3] dark:border-[#26344E] text-sm font-semibold focus:outline-none focus:border-[#4A6FA5]"
+                />
+              </div>
+              {subjects.length > 1 && (
+                <select
+                  value={subjectFilter}
+                  onChange={(e) => setSubjectFilter(e.target.value)}
+                  className="h-10 px-3 rounded-xl bg-white dark:bg-[#182235] border border-[#DCE6F3] dark:border-[#26344E] text-xs font-bold cursor-pointer"
                 >
-                  <div className="space-y-2">
-                    <div className="flex items-start justify-between gap-2">
-                      <p className="text-xs font-semibold text-[#526580] dark:text-[#A9BAD3]">
-                        {exam.subject || 'Tổng hợp'} · {exam.durationMinutes} phút
-                      </p>
-                      <div className="flex items-center gap-1">
+                  <option value="ALL">Tất cả môn ({exams.length})</option>
+                  {subjects.map((sub) => (
+                    <option key={sub} value={sub}>
+                      {sub}
+                    </option>
+                  ))}
+                </select>
+              )}
+              <select
+                value={sortBy}
+                onChange={(e) => setSortBy(e.target.value as 'recent' | 'questions' | 'title')}
+                className="h-10 px-3 rounded-xl bg-white dark:bg-[#182235] border border-[#DCE6F3] dark:border-[#26344E] text-xs font-bold cursor-pointer"
+              >
+                <option value="recent">Mới nhất</option>
+                <option value="questions">Nhiều câu nhất</option>
+                <option value="title">Tên A–Z</option>
+              </select>
+            </div>
+
+            {filteredExams.length === 0 ? (
+              <div className="bg-white dark:bg-[#182235] rounded-2xl border border-[#E2EAF5] dark:border-[#26344E] p-8 text-center text-sm font-semibold text-[#526580] dark:text-[#A9BAD3]">
+                Không tìm thấy bộ đề phù hợp với từ khóa “{searchQuery}”.
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
+                {filteredExams.map((exam) => {
+                  const essayCount = exam.questions.filter((q) => q.type === 'essay').length;
+                  const objCount = exam.questions.length - essayCount;
+                  return (
+                    <article
+                      key={exam.id}
+                      className="flex flex-col justify-between bg-white dark:bg-[#182235] rounded-2xl border border-[#E2EAF5] dark:border-[#26344E] p-5 shadow-sm hover:border-[#6B8EBF] transition-colors"
+                    >
+                      <div className="space-y-2">
+                        <div className="flex items-start justify-between gap-2">
+                          <p className="text-xs font-semibold text-[#526580] dark:text-[#A9BAD3]">
+                            {exam.subject || 'Tổng hợp'} · {exam.durationMinutes} phút
+                          </p>
+                          <div className="flex items-center gap-0.5 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => onOpenFlashcards(exam)}
+                              title="Ôn tập Flashcard"
+                              className="p-1.5 rounded-lg text-[#526580] hover:bg-[#FFE066]/30 hover:text-[#6B4E00] cursor-pointer"
+                            >
+                              <BookOpen className="w-4 h-4" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => onShareExam(exam)}
+                              title="Chia sẻ link bộ đề"
+                              className="p-1.5 rounded-lg text-[#526580] hover:bg-[#98D8AA]/30 hover:text-[#1E4D2D] cursor-pointer"
+                            >
+                              <Share2 className="w-4 h-4" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => onOpenStudio(exam)}
+                              title="Sửa đề"
+                              className="p-1.5 rounded-lg text-[#526580] hover:bg-[#F4F7FC] dark:hover:bg-[#24324A] cursor-pointer"
+                            >
+                              <Pencil className="w-4 h-4" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => onExportExam(exam)}
+                              title="Xuất JSON"
+                              className="p-1.5 rounded-lg text-[#526580] hover:bg-[#F4F7FC] dark:hover:bg-[#24324A] cursor-pointer"
+                            >
+                              <Download className="w-4 h-4" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => onDeleteExam(exam.id)}
+                              title="Xóa đề"
+                              className="p-1.5 rounded-lg text-[#526580] hover:bg-[#FF8B94]/15 hover:text-[#B53440] cursor-pointer"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          </div>
+                        </div>
+                        <h3 className="text-lg font-bold text-[#22324A] dark:text-[#F1F5FB] line-clamp-2">
+                          {exam.title}
+                        </h3>
+                        <p className="text-xs text-[#6B7E99] dark:text-[#96A9C6] tabular-nums">
+                          {exam.questions.length} câu · {objCount} hợp lệ minigame
+                          {essayCount > 0 ? ` · ${essayCount} tự luận` : ''}
+                        </p>
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-2.5 mt-5 pt-4 border-t border-[#EDF2F9] dark:border-[#24324A]">
                         <button
                           type="button"
-                          onClick={() => onOpenStudio(exam)}
-                          title="Sửa đề"
-                          className="p-1.5 rounded-lg text-[#526580] hover:bg-[#F4F7FC] dark:hover:bg-[#24324A] cursor-pointer"
+                          onClick={() => handleLaunchMode(exam, 'exam')}
+                          className="btn-tactile h-10 px-3 rounded-xl bg-[#4A6FA5] hover:bg-[#3A5B8C] border-[#2E4970] text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
                         >
-                          <Pencil className="w-4 h-4" />
+                          <ClipboardCheck className="w-3.5 h-3.5" />
+                          <span>Thi thật</span>
                         </button>
                         <button
                           type="button"
-                          onClick={() => onExportExam(exam)}
-                          title="Xuất JSON"
-                          className="p-1.5 rounded-lg text-[#526580] hover:bg-[#F4F7FC] dark:hover:bg-[#24324A] cursor-pointer"
+                          disabled={objCount === 0}
+                          onClick={() => setModePickerExam(exam)}
+                          className="btn-tactile h-10 px-3 rounded-xl bg-[#98D8AA] hover:bg-[#7CC991] border-[#4D9465] disabled:opacity-45 text-[#1E3B28] text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
                         >
-                          <Download className="w-4 h-4" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => onDeleteExam(exam.id)}
-                          title="Xóa đề"
-                          className="p-1.5 rounded-lg text-[#526580] hover:bg-[#FF8B94]/15 hover:text-[#B53440] cursor-pointer"
-                        >
-                          <Trash2 className="w-4 h-4" />
+                          <Gamepad2 className="w-3.5 h-3.5" />
+                          <span>Chọn chế độ</span>
                         </button>
                       </div>
-                    </div>
-                    <h3 className="text-lg font-bold text-[#22324A] dark:text-[#F1F5FB] line-clamp-2">
-                      {exam.title}
-                    </h3>
-                    <p className="text-xs text-[#6B7E99] dark:text-[#96A9C6] tabular-nums">
-                      {exam.questions.length} câu · {objCount} hợp lệ minigame
-                      {essayCount > 0 ? ` · ${essayCount} tự luận` : ''}
-                    </p>
-                  </div>
-
-                  <div className="grid grid-cols-2 gap-2.5 mt-5 pt-4 border-t border-[#EDF2F9] dark:border-[#24324A]">
-                    <button
-                      type="button"
-                      onClick={() => handleLaunchMode(exam, 'exam')}
-                      className="btn-tactile h-10 px-3 rounded-xl bg-[#4A6FA5] hover:bg-[#3A5B8C] border-[#2E4970] text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
-                    >
-                      <ClipboardCheck className="w-3.5 h-3.5" />
-                      <span>Thi thật</span>
-                    </button>
-                    <button
-                      type="button"
-                      disabled={objCount === 0}
-                      onClick={() => setModePickerExam(exam)}
-                      className="btn-tactile h-10 px-3 rounded-xl bg-[#98D8AA] hover:bg-[#7CC991] border-[#4D9465] disabled:opacity-45 text-[#1E3B28] text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
-                    >
-                      <Gamepad2 className="w-3.5 h-3.5" />
-                      <span>Chọn chế độ</span>
-                    </button>
-                  </div>
-                </article>
-              );
-            })}
+                    </article>
+                  );
+                })}
+              </div>
+            )}
           </div>
         )}
       </section>

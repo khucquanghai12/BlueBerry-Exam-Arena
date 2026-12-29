@@ -47,7 +47,7 @@ export const AiKeyPromptModal: React.FC<AiKeyPromptModalProps> = ({
           className="inline-flex items-center justify-center gap-1.5 text-xs font-bold text-[#4A6FA5] dark:text-[#8FB2E5] bg-[#F4F7FC] dark:bg-[#101726] border border-[#DCE6F3] dark:border-[#2A3A57] rounded-xl px-4 py-2.5 hover:border-[#4A6FA5]"
         >
           <Sparkles className="w-3.5 h-3.5 text-[#E0A100]" />
-          <span>Hướng dẫn lấy Key Gemini miễn phí trên Google AI Studio</span>
+          <span>Hướng dẫn lấy Key Gemini 4 Helium miễn phí trên Google AI Studio</span>
           <ExternalLink className="w-3.5 h-3.5" />
         </a>
 

@@ -32,8 +32,13 @@ export const COMPATIBLE_PRESETS = [
   },
 ] as const;
 
+export const GEMINI_MODEL_PRESETS = [
+  { id: 'gemini-4-helium', label: 'Gemini 4 Helium (Free)', note: 'Miễn phí trên Google AI Studio · 1M context' },
+  { id: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash', note: 'Nhanh & ổn định' },
+] as const;
+
 export const DEFAULT_MODELS: Record<AiProvider, string> = {
-  gemini: 'gemini-2.5-flash',
+  gemini: 'gemini-4-helium',
   openai: 'gpt-4o-mini',
   compatible: 'llama-3.3-70b-versatile',
 };
@@ -41,7 +46,7 @@ export const DEFAULT_MODELS: Record<AiProvider, string> = {
 export const DEFAULT_AI_CONFIG: ByokAiConfig = {
   provider: 'gemini',
   apiKey: '',
-  modelName: 'gemini-2.5-flash',
+  modelName: 'gemini-4-helium',
   baseUrl: 'https://api.groq.com/openai/v1',
 };
 
