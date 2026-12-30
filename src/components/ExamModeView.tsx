@@ -9,10 +9,13 @@ import {
   EyeOff,
   Flag,
   ImagePlus,
+  Loader2,
   LogOut,
   Send,
   ShieldAlert,
+  Sparkles,
   Square,
+  Trash2,
   Users,
   X,
 } from 'lucide-react';
@@ -21,6 +24,8 @@ import { MathText } from './MathText';
 import { BlueberryAvatar } from './PixelAssets';
 import { clearDraftAnswers, loadDraftAnswers, saveDraftAnswers } from '../services/storage';
 import { audioEngine } from '../services/audio';
+import { hasAiKey, splitAndGradePaperEssaysWithAi } from '../services/aiService';
+import { compressImageFile, cropNormalizedRegion } from '../services/omrEngine';
 
 interface ExamModeViewProps {
   snapshot: RoomSnapshot;
@@ -30,6 +35,7 @@ interface ExamModeViewProps {
   onSubmit: (answers: Record<string, AnswerValue>) => void;
   onHostEndExam: () => void;
   onLeaveRoom?: () => void;
+  onRequireKey?: (featureName: string) => void;
 }
 
 function isQuestionAnswered(q: Question, ans: AnswerValue | undefined): boolean {
@@ -56,6 +62,7 @@ export const ExamModeView: React.FC<ExamModeViewProps> = ({
   onSubmit,
   onHostEndExam,
   onLeaveRoom,
+  onRequireKey,
 }) => {
   const isHost = snapshot.hostId === currentPlayerId;
   const me = snapshot.players.find((p) => p.id === currentPlayerId);
@@ -72,10 +79,21 @@ export const ExamModeView: React.FC<ExamModeViewProps> = ({
   const [antiCheatToast, setAntiCheatToast] = useState<string | null>(null);
   const [remainingSec, setRemainingSec] = useState<number>(0);
 
+  // Hybrid plain-paper essay photo auto-crop state
+  const [paperPages, setPaperPages] = useState<Array<{ id: string; name: string; src: string }>>([]);
+  const [splittingPaper, setSplittingPaper] = useState(false);
+  const [paperNotice, setPaperNotice] = useState<string | null>(null);
+  const [paperError, setPaperError] = useState<string | null>(null);
+
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const paperInputRef = useRef<HTMLInputElement>(null);
   const autoSubmittedRef = useRef(false);
 
   const currentQuestion = questions[currentIndex];
+  const essayQuestions = useMemo(
+    () => questions.filter((q) => q.type === 'essay'),
+    [questions]
+  );
 
   const answeredCount = useMemo(
     () => questions.filter((q) => isQuestionAnswered(q, answers[q.id])).length,
@@ -206,6 +224,94 @@ export const ExamModeView: React.FC<ExamModeViewProps> = ({
       }));
     };
     reader.readAsDataURL(file);
+  };
+
+  const handleAddPaperPhotos = async (files: FileList | null) => {
+    if (!files || files.length === 0) return;
+    setPaperError(null);
+    setPaperNotice(null);
+    const next: Array<{ id: string; name: string; src: string }> = [];
+    for (const f of Array.from(files)) {
+      if (!f.type.startsWith('image/')) continue;
+      try {
+        const compressed = await compressImageFile(f, 1500, 0.88);
+        next.push({
+          id: `paper_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          name: f.name,
+          src: compressed,
+        });
+      } catch {
+        // ignore unreadable image
+      }
+    }
+    setPaperPages((prev) => [...prev, ...next]);
+  };
+
+  const handleAutoCropPaperEssays = async () => {
+    if (paperPages.length === 0 || essayQuestions.length === 0) return;
+    if (!hasAiKey()) {
+      if (onRequireKey) {
+        onRequireKey('AI tự cắt tờ giấy tự luận trong bài thi');
+      } else {
+        setPaperError('Chưa gắn API Key AI. Hãy vào Cài đặt AI trên thanh đầu trang để dán Key.');
+      }
+      return;
+    }
+
+    setPaperError(null);
+    setPaperNotice(null);
+    setSplittingPaper(true);
+    try {
+      const items = await splitAndGradePaperEssaysWithAi({
+        essayQuestions,
+        pages: paperPages.map((p, idx) => ({
+          base64: p.src,
+          mimeType: 'image/jpeg',
+          label: `Trang ${idx + 1}`,
+        })),
+        mode: 'split_only',
+      });
+
+      const updates: Record<string, AnswerValue> = {};
+      let matchedCount = 0;
+
+      for (const item of items) {
+        if (!item.found) continue;
+        const page = paperPages[item.pageIndex];
+        if (!page) continue;
+        const cropped = item.box2d
+          ? await cropNormalizedRegion(page.src, item.box2d, 18)
+          : page.src;
+        updates[item.questionId] = {
+          ...(answers[item.questionId] ?? {}),
+          essayImageBase64: cropped,
+          essayImageMime: 'image/jpeg',
+          essayText: item.transcription?.trim() || answers[item.questionId]?.essayText || '',
+        };
+        matchedCount++;
+      }
+
+      if (matchedCount === 0) {
+        setPaperError(
+          'AI chưa tách được câu tự luận nào trong ảnh. Hãy chụp rõ hơn và ghi rõ “Câu 1: ...”, “Câu 2: ...” trên giấy nhé!'
+        );
+      } else {
+        setAnswers((prev) => ({ ...prev, ...updates }));
+        setPaperNotice(
+          `Đã tự cắt & ghép xong ${matchedCount}/${essayQuestions.length} câu tự luận từ giấy vào bài làm! Bạn có thể kiểm tra từng câu bên dưới trước khi nộp.`
+        );
+        audioEngine.playCorrect();
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Lỗi AI cắt ảnh giấy tự luận.';
+      if (msg === 'MISSING_AI_KEY' && onRequireKey) {
+        onRequireKey('AI tự cắt tờ giấy tự luận trong bài thi');
+      } else {
+        setPaperError(msg);
+      }
+    } finally {
+      setSplittingPaper(false);
+    }
   };
 
   const formatTimer = (sec: number) => {
@@ -555,9 +661,100 @@ export const ExamModeView: React.FC<ExamModeViewProps> = ({
 
               {currentQuestion.type === 'essay' && (
                 <div className="space-y-4">
+                  {/* Hybrid mode recommendation box: do TN on screen, write all TL on 1 plain sheet */}
+                  <div className="rounded-2xl bg-[#EEF4FC] dark:bg-[#101B2E] border-2 border-[#C6DAF2] dark:border-[#284066] p-4 space-y-3">
+                    <div className="flex flex-wrap items-start justify-between gap-2">
+                      <div className="space-y-0.5">
+                        <p className="text-xs sm:text-sm font-bold text-[#22324A] dark:text-[#F1F5FB] flex items-center gap-1.5">
+                          <Sparkles className="w-4 h-4 text-[#4A6FA5]" />
+                          <span>Mẹo thi nhanh: Làm hết tự luận ra 1 tờ giấy thường</span>
+                        </p>
+                        <p className="text-[11px] font-semibold text-[#526580] dark:text-[#A9BAD3]">
+                          Không cần in mẫu! Viết rõ “Câu 1: …”, “Câu 2: …” trên giấy rồi chụp ảnh (1 hoặc nhiều mặt) — AI sẽ tự cắt từng câu &amp; ghép vào đúng bài làm để chấm.
+                        </p>
+                      </div>
+                      <input
+                        ref={paperInputRef}
+                        type="file"
+                        accept="image/*"
+                        multiple
+                        className="hidden"
+                        onChange={(e) => {
+                          handleAddPaperPhotos(e.target.files);
+                          e.target.value = '';
+                        }}
+                      />
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => paperInputRef.current?.click()}
+                        className="btn-tactile h-9 px-3.5 rounded-xl bg-white dark:bg-[#182235] border-2 border-[#C9D7EA] border-b-[#9FB5D1] text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <ImagePlus className="w-3.5 h-3.5 text-[#4A6FA5]" />
+                        <span>Chụp / Thêm ảnh tờ giấy ({paperPages.length})</span>
+                      </button>
+                      {paperPages.length > 0 && (
+                        <button
+                          type="button"
+                          disabled={splittingPaper}
+                          onClick={handleAutoCropPaperEssays}
+                          className="btn-tactile h-9 px-4 rounded-xl bg-[#4A6FA5] hover:bg-[#3A5B8C] border-[#2E4970] text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                        >
+                          {splittingPaper ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <Sparkles className="w-3.5 h-3.5" />
+                          )}
+                          <span>
+                            {splittingPaper
+                              ? 'AI đang cắt từng câu...'
+                              : `AI tự cắt & ghép (${essayQuestions.length} câu TL)`}
+                          </span>
+                        </button>
+                      )}
+                    </div>
+
+                    {paperPages.length > 0 && (
+                      <div className="flex flex-wrap gap-2">
+                        {paperPages.map((p, idx) => (
+                          <div
+                            key={p.id}
+                            className="relative w-16 h-20 rounded-lg overflow-hidden border border-[#C9D7EA] bg-white shrink-0"
+                          >
+                            <img src={p.src} alt={`Trang giấy ${idx + 1}`} className="w-full h-full object-cover" />
+                            <span className="absolute bottom-0 inset-x-0 bg-[#1E293B]/75 text-white text-[9px] font-bold text-center py-0.5">
+                              Trang {idx + 1}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => setPaperPages((prev) => prev.filter((item) => item.id !== p.id))}
+                              className="absolute top-0.5 right-0.5 w-4 h-4 rounded-full bg-[#DC2626] text-white flex items-center justify-center cursor-pointer"
+                              title="Xóa ảnh"
+                            >
+                              <Trash2 className="w-2.5 h-2.5" />
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+
+                    {paperNotice && (
+                      <p className="text-xs font-bold text-[#1E4D2D] dark:text-[#98D8AA] bg-[#E8F7EC] dark:bg-[#152B1E] rounded-lg px-3 py-2">
+                        {paperNotice}
+                      </p>
+                    )}
+                    {paperError && (
+                      <p className="text-xs font-bold text-[#9E2A35] dark:text-[#FFB3BA] bg-[#FF8B94]/15 rounded-lg px-3 py-2">
+                        {paperError}
+                      </p>
+                    )}
+                  </div>
+
                   <div className="space-y-1.5">
                     <label className="text-xs font-bold text-[#526580] dark:text-[#A9BAD3]">
-                      Trình bày bài làm tự luận (hoặc tải ảnh bài viết tay bên dưới):
+                      Hoặc gõ trực tiếp / chỉnh lại nội dung AI đọc được cho câu này:
                     </label>
                     <textarea
                       rows={6}
@@ -695,6 +892,25 @@ export const ExamModeView: React.FC<ExamModeViewProps> = ({
                   <Flag className="w-3.5 h-3.5 text-[#D99B00]" /> Đánh dấu
                 </span>
               </div>
+
+              {essayQuestions.length > 0 && (
+                <div className="pt-3 border-t border-[#EDF2F9] dark:border-[#24324A] space-y-2">
+                  <p className="text-[11px] font-bold text-[#4A6FA5] dark:text-[#8FB2E5]">
+                    Phần tự luận ({essayQuestions.length} câu) — Làm giấy chụp 1 lần
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const firstEssayIdx = questions.findIndex((q) => q.type === 'essay');
+                      if (firstEssayIdx >= 0) setCurrentIndex(firstEssayIdx);
+                    }}
+                    className="w-full h-9 px-3 rounded-xl bg-[#EEF4FC] dark:bg-[#101B2E] border border-[#C6DAF2] dark:border-[#284066] text-xs font-bold text-[#22324A] dark:text-[#E8EFFA] flex items-center justify-center gap-1.5 hover:border-[#4A6FA5] cursor-pointer"
+                  >
+                    <Sparkles className="w-3.5 h-3.5 text-[#4A6FA5]" />
+                    <span>Chụp tờ giấy tự luận &amp; AI cắt</span>
+                  </button>
+                </div>
+              )}
             </div>
           </aside>
         )}

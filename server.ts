@@ -357,7 +357,85 @@ app.get('/api/shared-exams/:id', (req: Request, res: Response) => {
 });
 
 // =========================================================================
-// NON-AI FILE UTILITY ROUTE (All AI calls run directly with the user's BYOK key)
+// SERVER-SIDE GEMINI API PROXY (Uses process.env.GEMINI_API_KEY)
+// =========================================================================
+
+app.get('/api/ai/status', (_req: Request, res: Response) => {
+  const hasServerKey = Boolean(process.env.GEMINI_API_KEY?.trim());
+  res.json({ geminiServerAvailable: hasServerKey });
+});
+
+app.post('/api/ai/gemini', async (req: Request, res: Response) => {
+  try {
+    const serverKey = process.env.GEMINI_API_KEY?.trim();
+    const headerUserKey =
+      typeof req.headers['x-user-gemini-key'] === 'string'
+        ? req.headers['x-user-gemini-key'].trim()
+        : '';
+    const apiKey = serverKey || headerUserKey;
+    if (!apiKey) {
+      return res.status(401).json({
+        error: 'MISSING_AI_KEY',
+        message: 'Server chưa cấu hình GEMINI_API_KEY và bạn chưa nhập API Key riêng.',
+      });
+    }
+
+    const rawModel = typeof req.body?.model === 'string' ? req.body.model.trim() : 'gemini-2.5-flash';
+    const model = /^[a-zA-Z0-9._-]+$/.test(rawModel) ? rawModel : 'gemini-2.5-flash';
+    const body = req.body?.body;
+    if (!body || typeof body !== 'object') {
+      return res.status(400).json({ error: 'Thiếu dữ liệu yêu cầu gửi tới Gemini.' });
+    }
+
+    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
+      model
+    )}:generateContent`;
+
+    const controller = new AbortController();
+    const timeoutMs = Math.min(110000, Math.max(5000, Number(req.body?.timeoutMs) || 90000));
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+    try {
+      const upstream = await fetch(endpoint, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-goog-api-key': apiKey,
+        },
+        body: JSON.stringify(body),
+        signal: controller.signal,
+      });
+
+      const textBody = await upstream.text();
+      let jsonBody: Record<string, unknown> = {};
+      try {
+        jsonBody = JSON.parse(textBody) as Record<string, unknown>;
+      } catch {
+        jsonBody = { error: { message: textBody.slice(0, 300) || upstream.statusText } };
+      }
+
+      if (!upstream.ok) {
+        const errObj = jsonBody.error as { message?: string } | undefined;
+        return res.status(upstream.status).json({
+          error: errObj?.message || `HTTP ${upstream.status} ${upstream.statusText}`,
+        });
+      }
+
+      res.json(jsonBody);
+    } finally {
+      clearTimeout(timer);
+    }
+  } catch (err) {
+    if (err instanceof Error && err.name === 'AbortError') {
+      return res.status(504).json({ error: 'Kết nối Gemini quá thời gian chờ.' });
+    }
+    const msg = err instanceof Error ? err.message : 'Lỗi máy chủ khi gọi Gemini API.';
+    res.status(500).json({ error: msg });
+  }
+});
+
+// =========================================================================
+// NON-AI FILE UTILITY ROUTE
 // =========================================================================
 
 app.post('/api/utils/extract-docx', async (req: Request, res: Response) => {

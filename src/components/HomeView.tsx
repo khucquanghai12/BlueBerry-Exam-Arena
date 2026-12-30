@@ -9,6 +9,7 @@ import {
   LogOut,
   Pencil,
   Plus,
+  ScanLine,
   Search,
   Share2,
   Sparkles,
@@ -51,6 +52,7 @@ interface HomeViewProps {
   onDeleteExam: (examId: string) => void;
   onExportExam: (exam: Exam) => void;
   onShareExam: (exam: Exam) => void;
+  onOpenOmr: (exam: Exam) => void;
   onOpenFlashcards: (exam: Exam) => void;
   onUploadExamFileClick: () => void;
   onOpenAiGenerate: () => void;
@@ -79,6 +81,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
   onDeleteExam,
   onExportExam,
   onShareExam,
+  onOpenOmr,
   onOpenFlashcards,
   onUploadExamFileClick,
   onOpenAiGenerate,
@@ -567,6 +570,14 @@ export const HomeView: React.FC<HomeViewProps> = ({
                               className="p-1.5 rounded-lg text-[#526580] hover:bg-[#FFE066]/30 hover:text-[#6B4E00] cursor-pointer"
                             >
                               <BookOpen className="w-4 h-4" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => onOpenOmr(exam)}
+                              title="Phiếu tô 4 góc & Quét bài"
+                              className="p-1.5 rounded-lg text-[#526580] hover:bg-[#4A6FA5]/15 hover:text-[#4A6FA5] cursor-pointer"
+                            >
+                              <ScanLine className="w-4 h-4" />
                             </button>
                             <button
                               type="button"

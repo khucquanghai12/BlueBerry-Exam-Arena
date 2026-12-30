@@ -15,9 +15,16 @@ import {
 import type { EssayGradeResult, Question, RoomSnapshot } from '../types';
 import { MathText } from './MathText';
 import { BlueberryAvatar, PixelCrown } from './PixelAssets';
-import { explainQuestionWithAi, gradeEssayWithAi, hasAiKey } from '../services/aiService';
+import {
+  explainQuestionWithAi,
+  generateFeedbackAtoZWithAi,
+  gradeEssayWithAi,
+  hasAiKey,
+  type FeedbackAtoZReport,
+} from '../services/aiService';
 import { exportScoreboardCsv } from '../services/storage';
 import { audioEngine } from '../services/audio';
+import { FeedbackAtoZCard } from './FeedbackAtoZCard';
 
 interface ResultsViewProps {
   snapshot: RoomSnapshot;
@@ -45,6 +52,8 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
   const [gradingKey, setGradingKey] = useState<string | null>(null);
   const [aiError, setAiError] = useState<string | null>(null);
   const [copiedSummary, setCopiedSummary] = useState(false);
+  const [feedbackReport, setFeedbackReport] = useState<FeedbackAtoZReport | null>(null);
+  const [loadingFeedback, setLoadingFeedback] = useState(false);
 
   useEffect(() => {
     audioEngine.playVictory();
@@ -210,6 +219,48 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
           >
             <Download className="w-4 h-4" />
             <span>Xuất CSV</span>
+          </button>
+          <button
+            type="button"
+            disabled={loadingFeedback || !activeSub}
+            onClick={async () => {
+              if (!activeSub) return;
+              setLoadingFeedback(true);
+              setAiError(null);
+              try {
+                const wrongList = snapshot.questions
+                  .filter((q) => q.type !== 'essay' && activeSub.results[q.id] && !activeSub.results[q.id].isCorrect)
+                  .slice(0, 12)
+                  .map((q, idx) => `Câu sai ${idx + 1}: ${q.prompt.slice(0, 80)}`)
+                  .join('; ');
+                const essayList = snapshot.questions
+                  .filter((q) => q.type === 'essay')
+                  .map((q, idx) => {
+                    const g = activeSub.results[q.id]?.essayGrade;
+                    return g
+                      ? `Tự luận ${idx + 1}: ${g.score}/${g.maxPoints}đ | Lỗi: ${g.mistakes.join('; ')} | Thiếu: ${g.missingKeywords.join(', ')}`
+                      : `Tự luận ${idx + 1}: chưa chấm`;
+                  })
+                  .join('\n');
+                const report = await generateFeedbackAtoZWithAi({
+                  examTitle: snapshot.examTitle,
+                  mcqSummary: `Đúng ${activeSub.correctCount}, sai ${activeSub.wrongCount}. ${wrongList}`,
+                  essaySummary: essayList || undefined,
+                  scoreText: `${activeSub.score}/${activeSub.maxScore}đ`,
+                });
+                setFeedbackReport(report);
+              } catch (err) {
+                const msg = err instanceof Error ? err.message : 'Không thể tạo nhận xét A–Z.';
+                if (msg === 'MISSING_AI_KEY') onRequireKey?.('AI nhận xét & rút kinh nghiệm A–Z');
+                else setAiError(msg);
+              } finally {
+                setLoadingFeedback(false);
+              }
+            }}
+            className="h-10 px-4 rounded-xl bg-[#4A6FA5] hover:bg-[#3A5B8C] text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+          >
+            {loadingFeedback ? <Loader2 className="w-4 h-4 animate-spin" /> : <Sparkles className="w-4 h-4" />}
+            <span>{loadingFeedback ? 'Đang phân tích...' : 'Nhận xét A–Z'}</span>
           </button>
           {wrongQuestions.length > 0 && (
             <button
@@ -503,6 +554,12 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
               );
             })}
           </div>
+        </section>
+      )}
+
+      {feedbackReport && (
+        <section>
+          <FeedbackAtoZCard report={feedbackReport} />
         </section>
       )}
     </div>

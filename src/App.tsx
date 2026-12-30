@@ -49,7 +49,8 @@ import { ShareExamModal } from './components/ShareExamModal';
 import { ImportSharedExamModal } from './components/ImportSharedExamModal';
 import { FlashcardView } from './components/FlashcardView';
 import { AchievementsModal } from './components/AchievementsModal';
-import { hasAiKey, parseExamFileWithUserAi } from './services/aiService';
+import { OmrSheetScannerModal } from './components/OmrSheetScannerModal';
+import { hasAiKey, parseExamFileWithUserAi, refreshServerGeminiStatus } from './services/aiService';
 import { resolveSharedExam } from './services/shareExamService';
 import {
   bumpAchievementStat,
@@ -145,6 +146,7 @@ export default function App() {
   const [sharedImportSaving, setSharedImportSaving] = useState(false);
 
   const [editingExam, setEditingExam] = useState<Exam | undefined>(undefined);
+  const [omrExam, setOmrExam] = useState<Exam | null>(null);
   const [studioOpenAi, setStudioOpenAi] = useState(false);
   const [practiceQuestions, setPracticeQuestions] = useState<Question[]>([]);
 
@@ -196,6 +198,12 @@ export default function App() {
         setSharedImportError('Không thể tải bộ đề chia sẻ, vui lòng thử lại.');
       })
       .finally(() => setSharedImportLoading(false));
+  }, []);
+
+  useEffect(() => {
+    refreshServerGeminiStatus().then((ready) => {
+      if (ready || hasAiKey()) setHasCustomAiKey(true);
+    });
   }, []);
 
   useEffect(() => {
@@ -983,6 +991,7 @@ export default function App() {
             onDeleteExam={handleDeleteExam}
             onExportExam={exportExamAsJson}
             onShareExam={(exam) => setSharingExam(exam)}
+            onOpenOmr={(exam) => setOmrExam(exam)}
             onOpenFlashcards={(exam) => {
               setFlashcardExam(exam);
               setView('flashcard');
@@ -1046,6 +1055,7 @@ export default function App() {
             }
             onHostEndExam={() => realtimeClient.send({ type: 'room:end' })}
             onLeaveRoom={handleLeaveRoom}
+            onRequireKey={(featureName) => setKeyPromptFeature(featureName)}
           />
         )}
 
@@ -1197,6 +1207,15 @@ export default function App() {
           googleUid={googleUser?.uid}
           onShared={() => setAchievementStats(bumpAchievementStat('examsShared', 1))}
           onClose={() => setSharingExam(null)}
+        />
+      )}
+
+      {/* Printable 4-Corner OMR & Multi-Page Essay Scanner Modal */}
+      {omrExam && (
+        <OmrSheetScannerModal
+          exam={omrExam}
+          onClose={() => setOmrExam(null)}
+          onRequireKey={(featureName) => setKeyPromptFeature(featureName)}
         />
       )}
 

@@ -89,9 +89,29 @@ export function clearAiKey(): ByokAiConfig {
   return next;
 }
 
+let serverGeminiAvailableCache: boolean | null = null;
+
+export async function refreshServerGeminiStatus(): Promise<boolean> {
+  try {
+    const res = await fetch('/api/ai/status');
+    if (!res.ok) return false;
+    const data = (await res.json()) as { geminiServerAvailable?: boolean };
+    serverGeminiAvailableCache = Boolean(data.geminiServerAvailable);
+    return serverGeminiAvailableCache;
+  } catch {
+    return false;
+  }
+}
+
+export function isServerGeminiAvailable(): boolean {
+  return serverGeminiAvailableCache === true;
+}
+
 export function hasAiKey(cfg?: ByokAiConfig): boolean {
   const active = cfg ?? loadAiConfig();
-  return active.apiKey.trim().length > 0;
+  if (active.apiKey.trim().length > 0) return true;
+  if (active.provider === 'gemini' && serverGeminiAvailableCache === true) return true;
+  return false;
 }
 
 export function getProviderLabel(provider: AiProvider): string {
@@ -288,6 +308,7 @@ interface CallPromptOptions {
   jsonMode?: boolean;
   imageBase64?: string;
   imageMimeType?: string;
+  extraImages?: Array<{ base64: string; mimeType: string }>;
   documentBase64?: string;
   documentMimeType?: string;
   timeoutMs?: number;
@@ -297,7 +318,9 @@ interface CallPromptOptions {
 async function callProviderText(options: CallPromptOptions): Promise<string> {
   const cfg = options.configOverride ?? loadAiConfig();
   const apiKey = cfg.apiKey.trim();
-  if (!apiKey) {
+  const canUseServerGemini =
+    cfg.provider === 'gemini' && (Boolean(apiKey) || serverGeminiAvailableCache !== false);
+  if (!apiKey && !canUseServerGemini) {
     throw new Error('MISSING_AI_KEY');
   }
   const model = (cfg.modelName || DEFAULT_MODELS[cfg.provider]).trim();
@@ -306,10 +329,6 @@ async function callProviderText(options: CallPromptOptions): Promise<string> {
 
   try {
     if (cfg.provider === 'gemini') {
-      const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
-        model
-      )}:generateContent`;
-
       const parts: Array<Record<string, unknown>> = [{ text: options.userText }];
       if (options.documentBase64) {
         const cleanDoc = options.documentBase64.includes(',')
@@ -333,6 +352,16 @@ async function callProviderText(options: CallPromptOptions): Promise<string> {
           },
         });
       }
+      if (options.extraImages && options.extraImages.length > 0) {
+        const extraParts = options.extraImages.map((ex) => ({
+          inline_data: {
+            mime_type: ex.mimeType || 'image/jpeg',
+            data: ex.base64.includes(',') ? ex.base64.split(',')[1] : ex.base64,
+          },
+        }));
+        const insertAt = options.imageBase64 ? 1 : 0;
+        parts.splice(insertAt, 0, ...extraParts);
+      }
 
       const body: Record<string, unknown> = {
         system_instruction: { parts: [{ text: options.systemInstruction }] },
@@ -343,20 +372,36 @@ async function callProviderText(options: CallPromptOptions): Promise<string> {
         },
       };
 
-      const res = await fetch(endpoint, {
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+      };
+      if (apiKey) {
+        headers['x-user-gemini-key'] = apiKey;
+      }
+
+      const res = await fetch('/api/ai/gemini', {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-goog-api-key': apiKey,
-        },
-        body: JSON.stringify(body),
+        headers,
+        body: JSON.stringify({
+          model,
+          body,
+          timeoutMs: options.timeoutMs ?? 45000,
+        }),
         signal: controller.signal,
       });
 
       if (!res.ok) {
-        const errBody = await res.json().catch(() => ({}));
+        const errBody = (await res.json().catch(() => ({}))) as {
+          error?: string | { message?: string };
+          message?: string;
+        };
+        if (errBody.error === 'MISSING_AI_KEY') {
+          serverGeminiAvailableCache = false;
+          throw new Error('MISSING_AI_KEY');
+        }
         const detail =
-          (errBody as { error?: { message?: string } })?.error?.message ||
+          (typeof errBody.error === 'string' ? errBody.error : errBody.error?.message) ||
+          errBody.message ||
           `HTTP ${res.status} ${res.statusText}`;
         throw new Error(`Gemini báo lỗi: ${detail}`);
       }
@@ -375,19 +420,27 @@ async function callProviderText(options: CallPromptOptions): Promise<string> {
       cfg.provider === 'openai' ? 'https://api.openai.com/v1' : validateBaseUrl(cfg.baseUrl);
     const endpoint = `${base}/chat/completions`;
 
-    const userContent: string | Array<Record<string, unknown>> = options.imageBase64
-      ? [
-          { type: 'text', text: options.userText },
-          {
-            type: 'image_url',
-            image_url: {
-              url: options.imageBase64.startsWith('data:')
-                ? options.imageBase64
-                : `data:${options.imageMimeType || 'image/jpeg'};base64,${options.imageBase64}`,
-            },
-          },
-        ]
-      : options.userText;
+    const extraImgs = options.extraImages ?? [];
+    const allOpenAiImages: Array<{ base64: string; mimeType: string }> = [
+      ...(options.imageBase64
+        ? [{ base64: options.imageBase64, mimeType: options.imageMimeType || 'image/jpeg' }]
+        : []),
+      ...extraImgs,
+    ];
+    const userContent: string | Array<Record<string, unknown>> =
+      allOpenAiImages.length > 0
+        ? [
+            { type: 'text', text: options.userText },
+            ...allOpenAiImages.map((img) => ({
+              type: 'image_url',
+              image_url: {
+                url: img.base64.startsWith('data:')
+                  ? img.base64
+                  : `data:${img.mimeType || 'image/jpeg'};base64,${img.base64}`,
+              },
+            })),
+          ]
+        : options.userText;
 
     const payload: Record<string, unknown> = {
       model,
@@ -616,7 +669,7 @@ export async function parseExamFileWithUserAi(file: File): Promise<{
   questions: Question[];
 }> {
   const cfg = loadAiConfig();
-  if (!cfg.apiKey.trim()) {
+  if (!hasAiKey(cfg) && !(cfg.provider === 'gemini' && serverGeminiAvailableCache !== false)) {
     throw new Error('MISSING_AI_KEY');
   }
 
@@ -788,4 +841,167 @@ export async function formatLatexWithAi(text: string): Promise<string> {
     jsonMode: false,
     timeoutMs: 25000,
   });
+}
+
+export interface PaperEssaySplitItem {
+  questionId: string;
+  found: boolean;
+  pageIndex: number;
+  box2d?: [number, number, number, number]; // [ymin, xmin, ymax, xmax] 0..1000
+  transcription: string;
+  grade?: EssayGradeResult;
+}
+
+/**
+ * Analyzes 1 or more photos of handwritten essay paper (plain paper or Blueberry lined sheets).
+ * Automatically detects which page and bounding box [ymin, xmin, ymax, xmax] (0..1000) contains
+ * each essay question so the client canvas can crop it cleanly, transcribes the writing,
+ * and optionally grades every question immediately against its rubric.
+ */
+export async function splitAndGradePaperEssaysWithAi(params: {
+  essayQuestions: Question[];
+  pages: Array<{ base64: string; mimeType: string; label?: string }>;
+  mode: 'split_only' | 'split_and_grade';
+}): Promise<PaperEssaySplitItem[]> {
+  if (params.essayQuestions.length === 0 || params.pages.length === 0) {
+    return [];
+  }
+
+  const [firstPage, ...restPages] = params.pages;
+  const questionSpec = params.essayQuestions
+    .map(
+      (q, idx) =>
+        `#${idx + 1} | questionId: "${q.id}" | maxPoints: ${q.points}\n` +
+        `Đề bài: ${q.prompt}\n` +
+        (q.rubric ? `Thang điểm/Rubric: ${q.rubric}\n` : '')
+    )
+    .join('\n---\n');
+
+  const gradeShape =
+    params.mode === 'split_and_grade'
+      ? `, "grade": {"score": number, "maxPoints": number, "breakdown": [{"criterion":"...","earned":number,"max":number,"comment":"..."}], "mistakes": ["..."], "missingKeywords": ["..."], "modelAnswer": "...", "encouragement": "..."}`
+      : '';
+
+  const raw = await callProviderText({
+    systemInstruction:
+      'Bạn là hệ thống thị giác AI cắt & chấm bài tự luận viết tay cho Blueberry Exam Arena. ' +
+      `Người dùng gửi kèm ${params.pages.length} ảnh trang giấy theo thứ tự pageIndex = 0..${params.pages.length - 1}. ` +
+      'Với MỖI câu tự luận trong danh sách, hãy xác định bài làm nằm ở trang nào (pageIndex), ' +
+      'trả về khung cắt chuẩn box2d = [ymin, xmin, ymax, xmax] theo thang 0..1000 bao trọn toàn bộ lời giải của câu đó ' +
+      '(kể cả phần gạch chân/kết quả cuối), chép lại nội dung bài làm viết tay (bọc công thức toán bằng $...$)' +
+      (params.mode === 'split_and_grade' ? ' và chấm điểm công tâm theo rubric.' : '.') +
+      ' Nếu một câu không xuất hiện trên ảnh thì đặt found: false.\n' +
+      'Trả về DUY NHẤT JSON object theo cấu trúc:\n' +
+      `{"items": [{"questionId": "...", "found": true, "pageIndex": 0, "box2d": [ymin, xmin, ymax, xmax], "transcription": "..."${gradeShape}}]}`,
+    userText:
+      `Có ${params.pages.length} ảnh bài làm (tương ứng pageIndex ${params.pages
+        .map((p, i) => `${i}${p.label ? ` (${p.label})` : ''}`)
+        .join(', ')}).\n\nDanh sách câu tự luận cần tách${
+        params.mode === 'split_and_grade' ? ' & chấm' : ''
+      }:\n\n${questionSpec}`,
+    imageBase64: firstPage.base64,
+    imageMimeType: firstPage.mimeType || 'image/jpeg',
+    extraImages: restPages.map((p) => ({ base64: p.base64, mimeType: p.mimeType || 'image/jpeg' })),
+    jsonMode: true,
+    timeoutMs: 90000,
+  });
+
+  const parsed = extractJsonObject(raw);
+  const rawItems = Array.isArray(parsed.items) ? (parsed.items as Array<Record<string, unknown>>) : [];
+
+  return params.essayQuestions.map((q) => {
+    const match = rawItems.find((it) => String(it.questionId) === q.id);
+    if (!match) {
+      return { questionId: q.id, found: false, pageIndex: 0, transcription: '' };
+    }
+    const pageIdx = Math.max(
+      0,
+      Math.min(params.pages.length - 1, Math.round(Number(match.pageIndex) || 0))
+    );
+    let box2d: [number, number, number, number] | undefined;
+    if (Array.isArray(match.box2d) && match.box2d.length === 4) {
+      const nums = match.box2d.map((n) => Math.max(0, Math.min(1000, Number(n) || 0)));
+      if (nums[2] > nums[0] + 15 && nums[3] > nums[1] + 15) {
+        box2d = [nums[0], nums[1], nums[2], nums[3]];
+      }
+    }
+    const g = match.grade as Record<string, unknown> | undefined;
+    const grade: EssayGradeResult | undefined =
+      params.mode === 'split_and_grade' && g
+        ? {
+            score: Math.min(q.points, Math.max(0, Number(g.score) || 0)),
+            maxPoints: q.points,
+            breakdown: Array.isArray(g.breakdown)
+              ? (g.breakdown as EssayGradeResult['breakdown'])
+              : [],
+            mistakes: Array.isArray(g.mistakes) ? g.mistakes.map(String) : [],
+            missingKeywords: Array.isArray(g.missingKeywords) ? g.missingKeywords.map(String) : [],
+            modelAnswer: String(g.modelAnswer ?? ''),
+            encouragement: String(g.encouragement ?? 'Cố gắng phát huy nhé!'),
+          }
+        : undefined;
+
+    return {
+      questionId: q.id,
+      found: Boolean(match.found),
+      pageIndex: pageIdx,
+      box2d,
+      transcription: String(match.transcription ?? ''),
+      grade,
+    };
+  });
+}
+
+export interface FeedbackAtoZReport {
+  overallRating: string;
+  summary: string;
+  strengths: string[];
+  mistakesAndCauses: string[];
+  lessonsAtoZ: Array<{ step: string; lesson: string }>;
+  reviewTopics: string[];
+  nextExamPlan: string[];
+}
+
+/**
+ * Generates a comprehensive Vietnamese "Nhận xét & Rút kinh nghiệm từ A–Z" report
+ * after grading MCQs and/or handwritten essays.
+ */
+export async function generateFeedbackAtoZWithAi(params: {
+  examTitle: string;
+  mcqSummary?: string;
+  essaySummary?: string;
+  scoreText: string;
+}): Promise<FeedbackAtoZReport> {
+  const raw = await callProviderText({
+    systemInstruction:
+      'Bạn là giáo viên hướng dẫn tận tâm của Blueberry Exam Arena. ' +
+      'Sau khi chấm bài, hãy đưa ra nhận xét và rút kinh nghiệm từ A–Z cực kỳ rõ ràng, sát thực tế bằng tiếng Việt (mọi công thức bọc bằng $...$). ' +
+      'Trả về DUY NHẤT JSON object theo cấu trúc:\n' +
+      '{"overallRating": "Ngắn gọn (VD: Khá - 7.8/10)", "summary": "2-3 câu tổng kết", "strengths": ["..."], "mistakesAndCauses": ["..."], "lessonsAtoZ": [{"step": "A. ...", "lesson": "..."}, {"step": "B. ...", "lesson": "..."}, {"step": "C. ...", "lesson": "..."}, {"step": "D. ...", "lesson": "..."}], "reviewTopics": ["..."], "nextExamPlan": ["..."]}',
+    userText:
+      `Đề thi: ${params.examTitle}\nĐiểm đạt được: ${params.scoreText}\n\n` +
+      (params.mcqSummary ? `Kết quả trắc nghiệm:\n${params.mcqSummary}\n\n` : '') +
+      (params.essaySummary ? `Kết quả tự luận:\n${params.essaySummary}\n\n` : '') +
+      'Hãy viết nhận xét sâu sắc, chỉ ra nguyên nhân sai và lộ trình rút kinh nghiệm từ A–Z để học sinh tiến bộ ngay ở lần thi sau.',
+    jsonMode: true,
+    timeoutMs: 60000,
+  });
+
+  const p = extractJsonObject(raw);
+  const lessonsRaw = Array.isArray(p.lessonsAtoZ) ? p.lessonsAtoZ : [];
+  return {
+    overallRating: String(p.overallRating ?? 'Hoàn thành bài thi'),
+    summary: String(p.summary ?? ''),
+    strengths: Array.isArray(p.strengths) ? p.strengths.map(String) : [],
+    mistakesAndCauses: Array.isArray(p.mistakesAndCauses) ? p.mistakesAndCauses.map(String) : [],
+    lessonsAtoZ: lessonsRaw.map((item, idx) => {
+      const obj = item as { step?: unknown; lesson?: unknown };
+      return {
+        step: String(obj.step ?? `Bước ${idx + 1}`),
+        lesson: String(obj.lesson ?? ''),
+      };
+    }),
+    reviewTopics: Array.isArray(p.reviewTopics) ? p.reviewTopics.map(String) : [],
+    nextExamPlan: Array.isArray(p.nextExamPlan) ? p.nextExamPlan.map(String) : [],
+  };
 }
